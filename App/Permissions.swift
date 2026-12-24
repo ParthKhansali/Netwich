@@ -3,11 +3,6 @@ import Foundation
 import Observation
 
 /// Every macOS surface Netwich needs, checked live and explained in plain language.
-///
-/// The point of this file is to remove the "why does nothing happen?" moment. Each item
-/// knows three things: whether it is satisfied, what the user would see if it is not, and
-/// the exact button that takes them to the right place — a System Settings pane, Finder,
-/// or a one-time administrator prompt.
 @MainActor
 @Observable
 public final class PermissionCenter {
@@ -58,8 +53,6 @@ public final class PermissionCenter {
         blockingCount == 0
     }
 
-    // MARK: - Scan
-
     public func refresh() async {
         let installed = Self.isInstalledInApplications()
         let quarantined = Self.hasQuarantineAttribute(Bundle.main.bundlePath)
@@ -76,7 +69,7 @@ public final class PermissionCenter {
                 title: installed ? "Installed in Applications" : "Move Netwich to Applications",
                 detail: installed
                     ? "Netwich is running from your Applications folder, so login items and updates behave correctly."
-                    : "Netwich is running from \(Bundle.main.bundlePath). Drag it into Applications in the installer window, then launch it from there.",
+                    : "Netwich is running from \(Bundle.main.bundlePath). Move it to Applications for reliable login items and updates.",
                 status: installed ? .ready : .needsAction,
                 actionTitle: installed ? nil : "Reveal in Finder"
             )
@@ -87,7 +80,7 @@ public final class PermissionCenter {
                 kind: .security,
                 title: quarantined ? "Allow Netwich in Privacy & Security" : "Gatekeeper check passed",
                 detail: quarantined
-                    ? "macOS marked this download as quarantined. If opening Netwich was blocked, click Open Anyway in Privacy & Security → Security. That is macOS asking once, not Netwich."
+                    ? "macOS marked this download as quarantined. If opening Netwich was blocked, click Open Anyway in Privacy & Security > Security."
                     : "No quarantine flag on the app bundle. Nothing is blocked.",
                 status: quarantined ? .needsAction : .ready,
                 actionTitle: quarantined ? "Open Privacy & Security" : nil
@@ -97,11 +90,9 @@ public final class PermissionCenter {
         next.append(
             Item(
                 kind: .administrator,
-                title: admin ? "Administrator access available" : "Administrator password needed",
-                detail: admin
-                    ? "Turning aggregation on or off changes your Mac's proxy settings, so macOS asks for your password the first time. Netwich never stores it."
-                    : "This account is not an administrator. macOS will ask for an administrator's name and password once when you switch aggregation on.",
-                status: concurrencySafeAdminStatus(admin: admin),
+                title: admin ? "Administrator access available" : "Administrator password needed for system proxy",
+                detail: "Accelerated multi-link downloads work without any password. Turning system-wide aggregation on or off changes your Mac's proxy settings, so macOS asks for an administrator password once. Netwich never stores it.",
+                status: admin ? .ready : .optional,
                 actionTitle: "Open Network Settings"
             )
         )
@@ -111,10 +102,10 @@ public final class PermissionCenter {
                 kind: .loginItem,
                 title: loginStatus ? "Starts at login" : (loginNeedsApproval ? "Approve the login item" : "Optionally start at login"),
                 detail: loginStatus
-                    ? "Netwich is registered as a login item and will restore your last state when you sign in."
+                    ? "Netwich is registered as a login item and will restore your preferences when you sign in."
                     : loginNeedsApproval
-                        ? "macOS is waiting for you to allow the login item in System Settings → General → Login Items."
-                        : "Optional. Enable it to bring your stack back automatically after a restart.",
+                        ? "macOS is waiting for you to allow the login item in System Settings > General > Login Items."
+                        : "Optional. Enable it to bring Netwich back automatically after a restart.",
                 status: loginStatus ? .ready : (loginNeedsApproval ? .needsAction : .optional),
                 actionTitle: loginNeedsApproval ? "Open Login Items" : nil
             )
@@ -125,7 +116,7 @@ public final class PermissionCenter {
                 kind: .browserExtension,
                 title: extensionBundled ? "Browser extension is bundled" : "Browser extension missing",
                 detail: extensionBundled
-                    ? "A signed-ready ZIP for Chrome and Firefox is inside the app. Turn on Developer mode in your browser's extensions page, then Load unpacked from the folder Netwich reveals."
+                    ? "Loadable folders for Chromium (Chrome, Brave, Edge, Arc) and Firefox are bundled inside the app."
                     : "The app bundle has no extension payload. Rebuild with Scripts/package.sh.",
                 status: extensionBundled ? .ready : .needsAction,
                 actionTitle: extensionBundled ? "Reveal Extension Folder" : nil
@@ -135,13 +126,6 @@ public final class PermissionCenter {
         items = next
         hasFinishedFirstScan = true
     }
-
-    /// Admin is never "required" — macOS can prompt for any administrator's credentials.
-    private func concurrencySafeAdminStatus(admin: Bool) -> Status {
-        admin ? .ready : .optional
-    }
-
-    // MARK: - Actions
 
     public func performAction(for item: Item) {
         switch item.kind {
@@ -158,29 +142,38 @@ public final class PermissionCenter {
         }
     }
 
-    /// Opens the folder holding the ready-to-load extension bundles.
-    public func revealExtensions() {
-        let candidates = [
-            Bundle.main.resourceURL?.appendingPathComponent("extensions/chrome"),
-            Bundle.main.resourceURL?.appendingPathComponent("extension/chrome"),
-            Bundle.main.resourceURL?.appendingPathComponent("extensions")
-        ].compactMap { $0 }
+    public static func extensionFolderURL(for browser: String = "chromium") -> URL? {
+        let candidates: [URL?]
+        if browser == "firefox" {
+            candidates = [
+                Bundle.main.resourceURL?.appendingPathComponent("extensions/firefox"),
+                Bundle.main.resourceURL?.appendingPathComponent("extension/firefox"),
+                Bundle.main.resourceURL?.appendingPathComponent("extensions")
+            ]
+        } else {
+            candidates = [
+                Bundle.main.resourceURL?.appendingPathComponent("extensions/chromium"),
+                Bundle.main.resourceURL?.appendingPathComponent("extensions/chrome"),
+                Bundle.main.resourceURL?.appendingPathComponent("extension/chrome"),
+                Bundle.main.resourceURL?.appendingPathComponent("extensions")
+            ]
+        }
+        return candidates.compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
 
-        for candidate in candidates where FileManager.default.fileExists(atPath: candidate.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([candidate])
+    public func revealExtensions(browser: String = "chromium") {
+        if let url = Self.extensionFolderURL(for: browser) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
             return
         }
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
-
-    // MARK: - Probes
 
     static func isInstalledInApplications() -> Bool {
         let path = Bundle.main.bundlePath
         return path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/")
     }
 
-    /// `com.apple.quarantine` is set by browsers on downloaded bundles.
     static func hasQuarantineAttribute(_ path: String) -> Bool {
         let name = "com.apple.quarantine"
         return path.withCString { pathPtr in
@@ -203,18 +196,10 @@ public final class PermissionCenter {
     }
 
     static func bundledExtensionsExist() -> Bool {
-        let roots = [
-            Bundle.main.resourceURL?.appendingPathComponent("extensions"),
-            Bundle.main.resourceURL?.appendingPathComponent("extension")
-        ].compactMap { $0 }
-
-        return roots.contains { root in
-            FileManager.default.fileExists(atPath: root.path)
-        }
+        extensionFolderURL(for: "chromium") != nil || extensionFolderURL(for: "firefox") != nil
     }
 }
 
-/// System Settings destinations, using the identifiers Apple's own Settings app exposes.
 public enum SystemSettingsPane {
     case privacy
     case loginItems

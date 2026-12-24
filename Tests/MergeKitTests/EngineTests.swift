@@ -52,7 +52,7 @@ final class EngineTests: XCTestCase {
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let manager = DownloadManager(defaultDestination: tempDir)
+        let manager = DownloadManager(defaultDestination: tempDir, historyFileURL: tempDir.appendingPathComponent("history.json"))
         let testUrl = URL(string: "https://example.com/testfile.zip")!
 
         let item = manager.addDownload(url: testUrl, customFilename: "test.zip", startImmediately: false)
@@ -91,7 +91,7 @@ final class EngineTests: XCTestCase {
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let downloadManager = DownloadManager(defaultDestination: tempDir)
+        let downloadManager = DownloadManager(defaultDestination: tempDir, historyFileURL: tempDir.appendingPathComponent("history.json"))
         let item = downloadManager.addDownload(
             url: URL(string: "https://example.com/archive.dmg")!,
             customFilename: "archive.dmg",
@@ -133,7 +133,7 @@ final class EngineTests: XCTestCase {
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let manager = DownloadManager(defaultDestination: tempDir)
+        let manager = DownloadManager(defaultDestination: tempDir, historyFileURL: tempDir.appendingPathComponent("history.json"))
         let item = manager.addDownload(
             url: URL(string: "https://example.com/video.webm")!,
             customFilename: "video.webm",
@@ -168,7 +168,7 @@ final class EngineTests: XCTestCase {
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let manager = DownloadManager(defaultDestination: tempDir)
+        let manager = DownloadManager(defaultDestination: tempDir, historyFileURL: tempDir.appendingPathComponent("history.json"))
         // 2 MB test file from Cloudflare Speed test service with Range support
         let testUrl = URL(string: "https://speed.cloudflare.com/__down?bytes=2097152")!
 

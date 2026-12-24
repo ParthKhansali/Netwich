@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 #if canImport(AppKit)
@@ -27,6 +28,51 @@ public enum DownloadStatus: Codable, Sendable, Equatable {
         if case .failed = self { return true }
         return false
     }
+
+    public var isActive: Bool {
+        self == .downloading || self == .probing || self == .queued
+    }
+}
+
+public enum DownloadLinkPolicy: Codable, Sendable, Equatable, Hashable {
+    case allLinks
+    case unmeteredOnly
+    case pinned(String)
+
+    public var title: String {
+        switch self {
+        case .allLinks: return "All Links"
+        case .unmeteredOnly: return "Unmetered Only"
+        case .pinned(let iface): return "Only \(iface)"
+        }
+    }
+}
+
+public enum DownloadCategory: String, Codable, Sendable, CaseIterable, Identifiable {
+    case installers = "Installers"
+    case archives = "Archives"
+    case videos = "Videos"
+    case audio = "Audio"
+    case images = "Images"
+    case documents = "Documents"
+    case code = "Code"
+    case other = "Other"
+
+    public var id: String { rawValue }
+
+    public static func classify(filename: String) -> DownloadCategory {
+        let ext = (filename as NSString).pathExtension.lowercased()
+        switch ext {
+        case "dmg", "pkg", "iso", "app", "exe", "msi", "apk", "deb": return .installers
+        case "zip", "tar", "gz", "bz2", "xz", "7z", "rar": return .archives
+        case "mp4", "mov", "mkv", "avi", "webm", "m4v": return .videos
+        case "mp3", "wav", "m4a", "flac", "aac", "ogg": return .audio
+        case "png", "jpg", "jpeg", "webp", "gif", "heic", "svg": return .images
+        case "pdf", "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md": return .documents
+        case "swift", "ts", "js", "py", "rs", "go", "json", "yaml", "yml", "html", "css", "sql": return .code
+        default: return .other
+        }
+    }
 }
 
 public enum DownloadError: LocalizedError, Sendable {
@@ -37,6 +83,7 @@ public enum DownloadError: LocalizedError, Sendable {
     case incompleteTransfer(expected: Int64, actual: Int64)
     case insufficientDiskSpace(required: Int64, available: Int64)
     case remoteFileChanged
+    case checksumMismatch(expected: String, actual: String)
 
     public var errorDescription: String? {
         switch self {
@@ -54,11 +101,13 @@ public enum DownloadError: LocalizedError, Sendable {
             return "Not enough free space: need \(ByteCountFormatter.string(fromByteCount: required, countStyle: .file)), \(ByteCountFormatter.string(fromByteCount: available, countStyle: .file)) available"
         case .remoteFileChanged:
             return "The file changed on the server. Restart to download the new version."
+        case .checksumMismatch(let expected, let actual):
+            return "Checksum mismatch: expected \(expected.prefix(12))..., got \(actual.prefix(12))..."
         }
     }
 }
 
-public struct ChunkState: Codable, Sendable, Identifiable {
+public struct ChunkState: Codable, Sendable, Identifiable, Equatable {
     public var id: Int
     public var startByte: Int64
     public var endByte: Int64
@@ -67,12 +116,32 @@ public struct ChunkState: Codable, Sendable, Identifiable {
     public var isCompleted: Bool
 
     public var totalBytes: Int64 {
-        endByte - startByte + 1
+        max(0, endByte - startByte + 1)
+    }
+
+    public var remainingBytes: Int64 {
+        max(0, totalBytes - downloadedBytes)
     }
 
     public var progress: Double {
         guard totalBytes > 0 else { return 0 }
-        return Double(downloadedBytes) / Double(totalBytes)
+        return min(1.0, max(0.0, Double(downloadedBytes) / Double(totalBytes)))
+    }
+
+    public init(
+        id: Int,
+        startByte: Int64,
+        endByte: Int64,
+        downloadedBytes: Int64 = 0,
+        assignedInterface: String? = nil,
+        isCompleted: Bool = false
+    ) {
+        self.id = id
+        self.startByte = startByte
+        self.endByte = endByte
+        self.downloadedBytes = downloadedBytes
+        self.assignedInterface = assignedInterface
+        self.isCompleted = isCompleted
     }
 }
 
@@ -88,6 +157,13 @@ public struct DownloadRecord: Codable, Sendable {
     public var addedDate: Date
     public var completionDate: Date?
     public var chunks: [ChunkState]
+    public var etag: String?
+    public var supportsRanges: Bool?
+    public var expectedChecksum: String?
+    public var verifiedChecksum: String?
+    public var linkPolicy: DownloadLinkPolicy?
+    public var averageSpeedBytesPerSec: Double?
+    public var stolenSplits: Int?
 
     public init(
         id: UUID,
@@ -100,7 +176,14 @@ public struct DownloadRecord: Codable, Sendable {
         isCompleted: Bool,
         addedDate: Date,
         completionDate: Date?,
-        chunks: [ChunkState]
+        chunks: [ChunkState],
+        etag: String? = nil,
+        supportsRanges: Bool? = nil,
+        expectedChecksum: String? = nil,
+        verifiedChecksum: String? = nil,
+        linkPolicy: DownloadLinkPolicy? = nil,
+        averageSpeedBytesPerSec: Double? = nil,
+        stolenSplits: Int? = nil
     ) {
         self.id = id
         self.url = url
@@ -113,6 +196,13 @@ public struct DownloadRecord: Codable, Sendable {
         self.addedDate = addedDate
         self.completionDate = completionDate
         self.chunks = chunks
+        self.etag = etag
+        self.supportsRanges = supportsRanges
+        self.expectedChecksum = expectedChecksum
+        self.verifiedChecksum = verifiedChecksum
+        self.linkPolicy = linkPolicy
+        self.averageSpeedBytesPerSec = averageSpeedBytesPerSec
+        self.stolenSplits = stolenSplits
     }
 }
 
@@ -129,28 +219,42 @@ public struct DownloadMeta: Codable, Sendable {
 
 public final class DownloadItem: @unchecked Sendable, Identifiable {
     public let id: UUID
-    public let url: URL
+    public var url: URL
     public var filename: String
     public var destinationFolder: URL
     public var totalBytes: Int64 = -1
     public var downloadedBytes: Int64 = 0
     public var speedBytesPerSec: Double = 0
+    public var averageSpeedBytesPerSec: Double = 0
     public var status: DownloadStatus = .queued
     public var chunks: [ChunkState] = []
     public var supportsRanges: Bool = false
     public var etag: String?
     public var addedDate: Date = Date()
+    public var startedDate: Date?
     public var completionDate: Date?
     public var userAgent: String?
     public var referer: String?
     public var cookies: String?
+    public var expectedChecksum: String?
+    public var verifiedChecksum: String?
+    public var checksumMatches: Bool?
+    public var linkPolicy: DownloadLinkPolicy = .allLinks
+    public var stolenSplits: Int = 0
+    public var activeStreamCount: Int = 0
+    public var concurrencyOverride: Int?
 
     private var activeTasks: [Task<Void, Never>] = []
+    private var liveURLTasks: [ObjectIdentifier: URLSessionDataTask] = [:]
     private let itemLock = NSLock()
+
+    public var category: DownloadCategory {
+        DownloadCategory.classify(filename: filename)
+    }
 
     public var progress: Double {
         guard totalBytes > 0 else { return 0 }
-        return Double(downloadedBytes) / Double(totalBytes)
+        return min(1.0, max(0.0, Double(downloadedBytes) / Double(totalBytes)))
     }
 
     public var destinationFileURL: URL {
@@ -175,8 +279,14 @@ public final class DownloadItem: @unchecked Sendable, Identifiable {
 
     public var etaSeconds: TimeInterval? {
         guard speedBytesPerSec > 1024, totalBytes > downloadedBytes else { return nil }
-        let remaining = totalBytes - downloadedBytes
-        return Double(remaining) / speedBytesPerSec
+        return Double(totalBytes - downloadedBytes) / speedBytesPerSec
+    }
+
+    public var isExpiredLinkError: Bool {
+        if case .failed(let msg) = status {
+            return msg.contains("403") || msg.contains("410") || msg.lowercased().contains("expired")
+        }
+        return false
     }
 
     public init(
@@ -186,7 +296,10 @@ public final class DownloadItem: @unchecked Sendable, Identifiable {
         destinationFolder: URL,
         userAgent: String? = nil,
         referer: String? = nil,
-        cookies: String? = nil
+        cookies: String? = nil,
+        expectedChecksum: String? = nil,
+        linkPolicy: DownloadLinkPolicy = .allLinks,
+        concurrencyOverride: Int? = nil
     ) {
         self.id = id
         self.url = url
@@ -198,15 +311,15 @@ public final class DownloadItem: @unchecked Sendable, Identifiable {
         self.userAgent = userAgent
         self.referer = referer
         self.cookies = cookies
+        self.expectedChecksum = expectedChecksum?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.linkPolicy = linkPolicy
+        self.concurrencyOverride = concurrencyOverride
     }
 
-    /// Turns an untrusted name (URL path, `Content-Disposition`, or a value forwarded
-    /// by the browser extension) into a single safe path component.
-    ///
-    /// Without this, a name like `../../Library/LaunchAgents/x.plist` — trivially
-    /// supplied by a hostile server or page — would write outside the download folder.
-    static func sanitizeName(_ raw: String, fallback: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Reduces any untrusted filename (URL, Content-Disposition, extension) to a single safe path component.
+    public static func sanitizeName(_ raw: String, fallback: String) -> String {
+        let decoded = raw.removingPercentEncoding ?? raw
+        let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
         let lastComponent = (trimmed as NSString).lastPathComponent
         let cleaned = lastComponent
             .replacingOccurrences(of: ":", with: "-")
@@ -217,19 +330,68 @@ public final class DownloadItem: @unchecked Sendable, Identifiable {
         return String(cleaned.prefix(200))
     }
 
+    /// Picks a non-colliding filename such as `archive (1).zip` if the target file already exists.
+    static func uniqueURL(for folder: URL, filename: String) -> URL {
+        let fm = FileManager.default
+        let candidate = folder.appendingPathComponent(filename)
+        guard fm.fileExists(atPath: candidate.path) else { return candidate }
+
+        let ns = filename as NSString
+        let stem = ns.deletingPathExtension
+        let ext = ns.pathExtension
+        for idx in 1...999 {
+            let nextName = ext.isEmpty ? "\(stem) (\(idx))" : "\(stem) (\(idx)).\(ext)"
+            let nextURL = folder.appendingPathComponent(nextName)
+            if !fm.fileExists(atPath: nextURL.path) {
+                return nextURL
+            }
+        }
+        return candidate
+    }
+
+    func registerURLTask(_ task: URLSessionDataTask) {
+        itemLock.lock()
+        liveURLTasks[ObjectIdentifier(task)] = task
+        activeStreamCount = liveURLTasks.count
+        itemLock.unlock()
+    }
+
+    func unregisterURLTask(_ task: URLSessionDataTask) {
+        itemLock.lock()
+        liveURLTasks.removeValue(forKey: ObjectIdentifier(task))
+        activeStreamCount = liveURLTasks.count
+        itemLock.unlock()
+    }
+
     func cancelTasks() {
         itemLock.lock()
-        for task in activeTasks {
+        let tasks = activeTasks
+        activeTasks.removeAll()
+        let urlTasks = Array(liveURLTasks.values)
+        liveURLTasks.removeAll()
+        activeStreamCount = 0
+        itemLock.unlock()
+
+        for task in urlTasks {
             task.cancel()
         }
-        activeTasks.removeAll()
-        itemLock.unlock()
+        for task in tasks {
+            task.cancel()
+        }
     }
 
     func addTask(_ task: Task<Void, Never>) {
         itemLock.lock()
         activeTasks.append(task)
         itemLock.unlock()
+    }
+
+    /// Atomically returns the current endByte limit for a chunk so dynamic work stealing
+    /// can shrink a slow chunk's tail while it is actively downloading.
+    public func currentEndByte(for chunkId: Int) -> Int64? {
+        itemLock.lock()
+        defer { itemLock.unlock() }
+        return chunks.first(where: { $0.id == chunkId })?.endByte
     }
 
     public func updateChunkProgress(chunkId: Int, chunkDownloaded: Int64, deltaBytes: Int64) {
@@ -249,18 +411,145 @@ public final class DownloadItem: @unchecked Sendable, Identifiable {
         itemLock.unlock()
     }
 
+    public func setChunkInterface(chunkId: Int, interface: String?) {
+        itemLock.lock()
+        if let idx = chunks.firstIndex(where: { $0.id == chunkId }) {
+            chunks[idx].assignedInterface = interface
+        }
+        itemLock.unlock()
+    }
+
+    public func setChunkDownloaded(chunkId: Int, downloaded: Int64) {
+        itemLock.lock()
+        if let idx = chunks.firstIndex(where: { $0.id == chunkId }) {
+            let previous = chunks[idx].downloadedBytes
+            chunks[idx].downloadedBytes = downloaded
+            downloadedBytes = max(0, downloadedBytes + (downloaded - previous))
+        }
+        itemLock.unlock()
+    }
+
     public func addDownloadedBytes(_ delta: Int64) {
         itemLock.lock()
         downloadedBytes += delta
         itemLock.unlock()
     }
+
+    public func snapshotChunks() -> [ChunkState] {
+        itemLock.lock()
+        defer { itemLock.unlock() }
+        return chunks
+    }
+
+    /// IDM-style dynamic work stealing: splits the remaining tail of the slowest/largest
+    /// incomplete chunk into two non-overlapping halves. Returns the new stolen chunk or nil.
+    public func stealHalfOfLargestRemainingChunk(minSplitBytes: Int64 = 2 * 1024 * 1024) -> ChunkState? {
+        itemLock.lock()
+        defer { itemLock.unlock() }
+
+        guard let victimIdx = Self.pickStealVictimIndex(in: chunks, minSplitBytes: minSplitBytes) else {
+            return nil
+        }
+
+        let victim = chunks[victimIdx]
+        let remainingStart = victim.startByte + victim.downloadedBytes
+        let remaining = victim.endByte - remainingStart + 1
+        guard remaining >= minSplitBytes else { return nil }
+
+        let stealStart = remainingStart + (remaining / 2)
+        let originalEnd = victim.endByte
+        chunks[victimIdx].endByte = stealStart - 1
+
+        let nextId = (chunks.map(\.id).max() ?? -1) + 1
+        let stolen = ChunkState(
+            id: nextId,
+            startByte: stealStart,
+            endByte: originalEnd,
+            downloadedBytes: 0,
+            assignedInterface: nil,
+            isCompleted: false
+        )
+        chunks.append(stolen)
+        stolenSplits += 1
+        return stolen
+    }
+
+    static func pickStealVictimIndex(in chunks: [ChunkState], minSplitBytes: Int64) -> Int? {
+        var bestIdx: Int?
+        var bestRemaining: Int64 = minSplitBytes - 1
+        for (idx, chunk) in chunks.enumerated() where !chunk.isCompleted {
+            let rem = chunk.remainingBytes
+            if rem > bestRemaining {
+                bestRemaining = rem
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    /// Checks whether all chunks form a contiguous, gap-free coverage of `0..<totalBytes`.
+    public static func validateCoverage(chunks: [ChunkState], totalBytes: Int64) -> Bool {
+        guard totalBytes > 0, !chunks.isEmpty else { return false }
+        let sorted = chunks.sorted { $0.startByte < $1.startByte }
+        var expectedStart: Int64 = 0
+        for chunk in sorted {
+            if chunk.startByte != expectedStart { return false }
+            if chunk.endByte < chunk.startByte { return false }
+            expectedStart = chunk.endByte + 1
+        }
+        return expectedStart == totalBytes
+    }
 }
 
-/// Writes a chunk at an explicit offset.
-///
-/// `seek` + `write` needs a lock because the file offset is shared state, which
-/// serialises every chunk's writes into one queue. `pwrite` takes the offset per call
-/// and is atomic at the kernel level, so parallel chunks write truly in parallel.
+/// Token-bucket global download bandwidth limiter. Thread-safe, zero allocations.
+public final class BandwidthLimiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var limitBytesPerSecStorage: Int64 = 0
+    private var nextAllowedTime: CFAbsoluteTime = 0
+
+    public init(limitBytesPerSec: Int64 = 0) {
+        self.limitBytesPerSecStorage = max(0, limitBytesPerSec)
+    }
+
+    public var limitBytesPerSec: Int64 {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return limitBytesPerSecStorage
+        }
+        set {
+            lock.lock()
+            limitBytesPerSecStorage = max(0, newValue)
+            nextAllowedTime = CFAbsoluteTimeGetCurrent()
+            lock.unlock()
+        }
+    }
+
+    /// Sleeps briefly on the delegate queue when global throughput exceeds the configured cap.
+    public func throttle(bytes: Int) {
+        guard bytes > 0 else { return }
+        let sleepDuration: TimeInterval
+
+        lock.lock()
+        let limit = limitBytesPerSecStorage
+        guard limit > 0 else {
+            lock.unlock()
+            return
+        }
+        let now = CFAbsoluteTimeGetCurrent()
+        let cost = Double(bytes) / Double(limit)
+        let scheduled = max(now, nextAllowedTime) + cost
+        nextAllowedTime = scheduled
+        sleepDuration = scheduled - now
+        lock.unlock()
+
+        if sleepDuration > 0.002 {
+            Thread.sleep(forTimeInterval: min(sleepDuration, 0.5))
+        }
+    }
+}
+
+/// Lock-free positional writer backed by POSIX `pwrite`.
 final class ChunkFileWriter: @unchecked Sendable {
     private let descriptor: Int32
 
@@ -291,27 +580,38 @@ final class ChunkFileWriter: @unchecked Sendable {
 }
 
 final class ChunkDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let item: DownloadItem
+    private let chunkId: Int
     private let writer: ChunkFileWriter
+    private let limiter: BandwidthLimiter
     private var writeOffset: UInt64
-    private let endOffset: UInt64
     private let progressCallback: (Int64) -> Void
     private let continuation: CheckedContinuation<Int64, Error>
     private var downloadedBytes: Int64 = 0
     private var isCompleted = false
     private let lock = NSLock()
+    private weak var ownerTask: URLSessionDataTask?
 
     init(
+        item: DownloadItem,
+        chunkId: Int,
         startOffset: UInt64,
-        endOffset: UInt64,
         writer: ChunkFileWriter,
+        limiter: BandwidthLimiter,
         progressCallback: @escaping (Int64) -> Void,
         continuation: CheckedContinuation<Int64, Error>
     ) {
+        self.item = item
+        self.chunkId = chunkId
         self.writeOffset = startOffset
-        self.endOffset = endOffset
         self.writer = writer
+        self.limiter = limiter
         self.progressCallback = progressCallback
         self.continuation = continuation
+    }
+
+    func attach(task: URLSessionDataTask) {
+        ownerTask = task
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
@@ -321,7 +621,6 @@ final class ChunkDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked 
             return
         }
 
-        // If chunk starts > 0 and server returned 200, the server ignored the Range header
         if writeOffset > 0 && http.statusCode == 200 {
             finish(with: .failure(DownloadError.serverRejectedRanges), session: session)
             completionHandler(.cancel)
@@ -331,7 +630,7 @@ final class ChunkDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked 
         guard http.statusCode == 206 || http.statusCode == 200 else {
             let msg = HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
             if http.statusCode == 403 || http.statusCode == 410 {
-                finish(with: .failure(DownloadError.httpError(statusCode: http.statusCode, message: "Download link expired or access denied (\(msg)). Please copy a fresh link.")), session: session)
+                finish(with: .failure(DownloadError.httpError(statusCode: http.statusCode, message: "Download link expired or denied (\(msg)). Use Refresh Link to resume without losing progress.")), session: session)
             } else {
                 finish(with: .failure(DownloadError.httpError(statusCode: http.statusCode, message: msg)), session: session)
             }
@@ -344,17 +643,38 @@ final class ChunkDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked 
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
-        defer { lock.unlock() }
-        guard !isCompleted else { return }
+        guard !isCompleted else {
+            lock.unlock()
+            return
+        }
 
+        // Dynamic work stealing may have shortened this chunk's `endByte` mid-flight.
+        let endLimit = UInt64(max(0, item.currentEndByte(for: chunkId) ?? Int64.max))
+        guard writeOffset <= endLimit else {
+            lock.unlock()
+            dataTask.cancel()
+            finish(with: .success(downloadedBytes), session: session)
+            return
+        }
+
+        let allowedCount = Int(min(UInt64(data.count), (endLimit - writeOffset) + 1))
+        let slice = allowedCount == data.count ? data : data.prefix(allowedCount)
         let offset = writeOffset
-        writeOffset += UInt64(data.count)
-        downloadedBytes += Int64(data.count)
+        writeOffset += UInt64(slice.count)
+        downloadedBytes += Int64(slice.count)
+        let hitDynamicEnd = writeOffset > endLimit
+        lock.unlock()
 
         do {
-            try writer.write(offset: offset, data: data)
-            progressCallback(Int64(data.count))
+            try writer.write(offset: offset, data: slice)
+            progressCallback(Int64(slice.count))
+            limiter.throttle(bytes: slice.count)
+            if hitDynamicEnd {
+                dataTask.cancel()
+                finish(with: .success(downloadedBytes), session: session)
+            }
         } catch {
+            dataTask.cancel()
             finish(with: .failure(error), session: session)
         }
     }
@@ -374,9 +694,13 @@ final class ChunkDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked 
             return
         }
         isCompleted = true
+        let task = ownerTask
         lock.unlock()
 
-        DispatchQueue.global().async {
+        if let task {
+            item.unregisterURLTask(task)
+        }
+        DispatchQueue.global(qos: .utility).async {
             session.finishTasksAndInvalidate()
         }
 
@@ -390,7 +714,9 @@ final class ChunkDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked 
 }
 
 final class SingleStreamDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let item: DownloadItem
     private let handle: FileHandle
+    private let limiter: BandwidthLimiter
     private let isResuming: Bool
     private var writeOffset: UInt64
     private let progressCallback: (Int64, Int64) -> Void
@@ -399,19 +725,28 @@ final class SingleStreamDownloadDelegate: NSObject, URLSessionDataDelegate, @unc
     private var totalBytes: Int64 = -1
     private var isCompleted = false
     private let lock = NSLock()
+    private weak var ownerTask: URLSessionDataTask?
 
     init(
+        item: DownloadItem,
         handle: FileHandle,
+        limiter: BandwidthLimiter,
         isResuming: Bool,
         initialOffset: UInt64,
         progressCallback: @escaping (Int64, Int64) -> Void,
         continuation: CheckedContinuation<Int64, Error>
     ) {
+        self.item = item
         self.handle = handle
+        self.limiter = limiter
         self.isResuming = isResuming
         self.writeOffset = initialOffset
         self.progressCallback = progressCallback
         self.continuation = continuation
+    }
+
+    func attach(task: URLSessionDataTask) {
+        ownerTask = task
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
@@ -424,7 +759,7 @@ final class SingleStreamDownloadDelegate: NSObject, URLSessionDataDelegate, @unc
         guard (200...299).contains(http.statusCode) else {
             let msg = HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
             if http.statusCode == 403 || http.statusCode == 410 {
-                finish(with: .failure(DownloadError.httpError(statusCode: http.statusCode, message: "Download link expired or access denied (\(msg)). Please copy a fresh link.")), session: session)
+                finish(with: .failure(DownloadError.httpError(statusCode: http.statusCode, message: "Download link expired or denied (\(msg)). Use Refresh Link to resume.")), session: session)
             } else {
                 finish(with: .failure(DownloadError.httpError(statusCode: http.statusCode, message: msg)), session: session)
             }
@@ -445,16 +780,23 @@ final class SingleStreamDownloadDelegate: NSObject, URLSessionDataDelegate, @unc
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
-        defer { lock.unlock() }
-        guard !isCompleted else { return }
+        guard !isCompleted else {
+            lock.unlock()
+            return
+        }
+        let offset = writeOffset
+        writeOffset += UInt64(data.count)
+        downloadedBytes += Int64(data.count)
+        let reportedTotal = totalBytes
+        lock.unlock()
 
         do {
-            try handle.seek(toOffset: writeOffset)
+            try handle.seek(toOffset: offset)
             try handle.write(contentsOf: data)
-            writeOffset += UInt64(data.count)
-            downloadedBytes += Int64(data.count)
-            progressCallback(Int64(data.count), totalBytes)
+            progressCallback(Int64(data.count), reportedTotal)
+            limiter.throttle(bytes: data.count)
         } catch {
+            dataTask.cancel()
             finish(with: .failure(error), session: session)
         }
     }
@@ -474,9 +816,13 @@ final class SingleStreamDownloadDelegate: NSObject, URLSessionDataDelegate, @unc
             return
         }
         isCompleted = true
+        let task = ownerTask
         lock.unlock()
 
-        DispatchQueue.global().async {
+        if let task {
+            item.unregisterURLTask(task)
+        }
+        DispatchQueue.global(qos: .utility).async {
             session.finishTasksAndInvalidate()
         }
 
@@ -489,12 +835,19 @@ final class SingleStreamDownloadDelegate: NSObject, URLSessionDataDelegate, @unc
     }
 }
 
-/// Core engine for parallel chunk downloading across multiple network interfaces.
+/// Core multi-link download engine with IDM-style dynamic work stealing, live queue
+/// management, bandwidth throttling, SHA-256/MD5 verification, and expired-link refresh.
 public final class DownloadManager: @unchecked Sendable {
     public static let shared = DownloadManager()
 
     public var defaultDestination: URL
     public var defaultConcurrency: Int = 8
+    public var maxConcurrentDownloads: Int = 3
+    public var autoCategorize: Bool = false
+    public var localProxyPort: UInt16 = 1080
+    public var useLocalProxyForChunks: Bool = true
+    public let bandwidthLimiter = BandwidthLimiter()
+
     private let managerLock = NSLock()
     private var downloads: [UUID: DownloadItem] = [:]
     private var scheduler: Scheduler?
@@ -502,27 +855,32 @@ public final class DownloadManager: @unchecked Sendable {
     private var lastRecordedBytes: [UUID: Int64] = [:]
     private var notifyPending = false
     private var lastNotifyTime: Date = .distantPast
-    private let persistenceQueue = DispatchQueue(label: "dev.parth.merge.persistence", qos: .utility)
+    private let persistenceQueue = DispatchQueue(label: "dev.parth.netwich.persistence", qos: .utility)
+    private let customHistoryFileURL: URL?
 
     public var onDownloadsChanged: (([DownloadItem]) -> Void)?
+    public var onDownloadFinished: (@Sendable (DownloadItem) -> Void)?
+    public var onDownloadFailed: (@Sendable (DownloadItem, String) -> Void)?
 
-    public init(defaultDestination: URL? = nil, scheduler: Scheduler? = nil) {
+    public init(defaultDestination: URL? = nil, scheduler: Scheduler? = nil, historyFileURL: URL? = nil) {
+        self.customHistoryFileURL = historyFileURL
         if let dest = defaultDestination {
             self.defaultDestination = dest
         } else {
-            let downloadsFolder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
-            self.defaultDestination = downloadsFolder
+            self.defaultDestination = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
         }
         self.scheduler = scheduler
 
-        // Restore any paused / unfinished downloads from disk metadata
         restoreSavedDownloads()
 
-        // Background speed calculation timer (runs on main runloop)
         DispatchQueue.main.async { [weak self] in
-            self?.speedTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
                 self?.updateSpeeds()
             }
+            timer.tolerance = 0.2
+            RunLoop.main.add(timer, forMode: .common)
+            self?.speedTimer = timer
         }
     }
 
@@ -530,6 +888,10 @@ public final class DownloadManager: @unchecked Sendable {
         managerLock.lock()
         self.scheduler = sched
         managerLock.unlock()
+    }
+
+    public func setSpeedLimit(bytesPerSec: Int64) {
+        bandwidthLimiter.limitBytesPerSec = bytesPerSec
     }
 
     public var allDownloads: [DownloadItem] {
@@ -548,30 +910,75 @@ public final class DownloadManager: @unchecked Sendable {
         userAgent: String? = nil,
         referer: String? = nil,
         cookies: String? = nil,
+        expectedChecksum: String? = nil,
+        linkPolicy: DownloadLinkPolicy = .allLinks,
         concurrency: Int? = nil,
         startImmediately: Bool = true
     ) -> DownloadItem {
-        let dest = destinationFolder ?? defaultDestination
+        var dest = destinationFolder ?? defaultDestination
+        let tentativeName = customFilename ?? url.lastPathComponent
+        if autoCategorize {
+            let categoryFolder = dest.appendingPathComponent(DownloadCategory.classify(filename: tentativeName).rawValue, isDirectory: true)
+            try? FileManager.default.createDirectory(at: categoryFolder, withIntermediateDirectories: true)
+            dest = categoryFolder
+        }
+
         let item = DownloadItem(
             url: url,
             filename: customFilename,
             destinationFolder: dest,
             userAgent: userAgent,
             referer: referer,
-            cookies: cookies
+            cookies: cookies,
+            expectedChecksum: expectedChecksum,
+            linkPolicy: linkPolicy,
+            concurrencyOverride: concurrency
         )
 
         managerLock.lock()
         downloads[item.id] = item
         managerLock.unlock()
 
+        saveHistory()
         notifyChange()
 
         if startImmediately {
-            startDownload(item, concurrency: concurrency ?? defaultConcurrency)
+            pumpQueue()
         }
-
         return item
+    }
+
+    @discardableResult
+    public func addBatch(
+        urls: [URL],
+        destinationFolder: URL? = nil,
+        linkPolicy: DownloadLinkPolicy = .allLinks,
+        concurrency: Int? = nil
+    ) -> [DownloadItem] {
+        urls.map { url in
+            addDownload(
+                url: url,
+                destinationFolder: destinationFolder,
+                linkPolicy: linkPolicy,
+                concurrency: concurrency,
+                startImmediately: true
+            )
+        }
+    }
+
+    public func refreshExpiredLink(id: UUID, newURL: URL) {
+        managerLock.lock()
+        guard let item = downloads[id] else {
+            managerLock.unlock()
+            return
+        }
+        item.cancelTasks()
+        item.url = newURL
+        item.status = .queued
+        managerLock.unlock()
+        saveHistory()
+        notifyChange(force: true)
+        pumpQueue()
     }
 
     public func pauseDownload(id: UUID) {
@@ -582,23 +989,27 @@ public final class DownloadManager: @unchecked Sendable {
         }
         item.status = .paused
         item.speedBytesPerSec = 0
+        lastRecordedBytes.removeValue(forKey: id)
         item.cancelTasks()
         saveMetadata(for: item)
         managerLock.unlock()
 
-        notifyChange()
+        saveHistory()
+        notifyChange(force: true)
+        pumpQueue()
     }
 
     public func resumeDownload(id: UUID) {
         managerLock.lock()
-        guard let item = downloads[id], item.status == .paused || item.status.title.hasPrefix("Failed") else {
+        guard let item = downloads[id], item.status == .paused || item.status.isFailed else {
             managerLock.unlock()
             return
         }
         item.status = .queued
         managerLock.unlock()
 
-        startDownload(item, concurrency: defaultConcurrency)
+        notifyChange(force: true)
+        pumpQueue()
     }
 
     public func cancelDownload(id: UUID) {
@@ -606,42 +1017,51 @@ public final class DownloadManager: @unchecked Sendable {
         managerLock.lock()
         if let item = downloads[id] {
             item.status = .failed("Cancelled by user")
+            lastRecordedBytes.removeValue(forKey: id)
             try? FileManager.default.removeItem(at: item.partFileURL)
             try? FileManager.default.removeItem(at: item.metaFileURL)
         }
         managerLock.unlock()
-        notifyChange()
+        saveHistory()
+        notifyChange(force: true)
     }
 
     public func deleteDownload(id: UUID, removeFile: Bool = false) {
-        cancelDownload(id: id)
         managerLock.lock()
-        if let item = downloads.removeValue(forKey: id) {
+        let existing = downloads[id]
+        existing?.cancelTasks()
+        downloads.removeValue(forKey: id)
+        lastRecordedBytes.removeValue(forKey: id)
+        managerLock.unlock()
+
+        if let item = existing {
+            try? FileManager.default.removeItem(at: item.partFileURL)
+            try? FileManager.default.removeItem(at: item.metaFileURL)
             if removeFile {
                 try? FileManager.default.removeItem(at: item.destinationFileURL)
-                try? FileManager.default.removeItem(at: item.partFileURL)
-                try? FileManager.default.removeItem(at: item.metaFileURL)
             }
         }
-        managerLock.unlock()
         saveHistory()
-        notifyChange()
+        notifyChange(force: true)
+        pumpQueue()
     }
 
     public func clearCompleted() {
         managerLock.lock()
         let removed = downloads.filter { $0.value.status == .completed }.map(\.value)
         downloads = downloads.filter { $0.value.status != .completed }
+        for item in removed {
+            lastRecordedBytes.removeValue(forKey: item.id)
+        }
         managerLock.unlock()
 
-        // Removing the row must not leave orphaned part/metadata files behind.
         for item in removed {
             try? FileManager.default.removeItem(at: item.partFileURL)
             try? FileManager.default.removeItem(at: item.metaFileURL)
         }
 
         saveHistory()
-        notifyChange()
+        notifyChange(force: true)
     }
 
     public func restartDownload(id: UUID) {
@@ -655,13 +1075,103 @@ public final class DownloadManager: @unchecked Sendable {
         item.downloadedBytes = 0
         item.chunks.removeAll()
         item.speedBytesPerSec = 0
+        item.stolenSplits = 0
+        item.verifiedChecksum = nil
+        item.checksumMatches = nil
+        lastRecordedBytes.removeValue(forKey: id)
         try? FileManager.default.removeItem(at: item.partFileURL)
         try? FileManager.default.removeItem(at: item.metaFileURL)
         managerLock.unlock()
 
         saveHistory()
-        notifyChange()
-        startDownload(item, concurrency: defaultConcurrency)
+        notifyChange(force: true)
+        pumpQueue()
+    }
+
+    public func setLinkPolicy(id: UUID, policy: DownloadLinkPolicy) {
+        managerLock.lock()
+        downloads[id]?.linkPolicy = policy
+        managerLock.unlock()
+        saveHistory()
+        notifyChange(force: true)
+    }
+
+    /// Computes SHA-256 (or MD5 if expected hash is 32 hex chars) on a background queue.
+    public func verifyChecksum(id: UUID, expected: String? = nil) async -> (hash: String, matches: Bool?)? {
+        guard let (item, targetHash, fileURL) = managerLock.withLock({ () -> (DownloadItem, String?, URL)? in
+            guard let item = downloads[id] else { return nil }
+            if let expected {
+                item.expectedChecksum = expected.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+            return (item, item.expectedChecksum, item.destinationFileURL)
+        }) else { return nil }
+
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+        let useMD5 = (targetHash?.count == 32)
+
+        guard let computed = await Task.detached(priority: .utility, operation: {
+            Self.computeHash(of: fileURL, md5: useMD5)
+        }).value else { return nil }
+
+        let matches: Bool?
+        if let targetHash, !targetHash.isEmpty {
+            matches = (computed.lowercased() == targetHash.lowercased())
+        } else {
+            matches = nil
+        }
+
+        managerLock.withLock {
+            item.verifiedChecksum = computed
+            item.checksumMatches = matches
+        }
+        saveHistory()
+        notifyChange(force: true)
+        return (computed, matches)
+    }
+
+    public static func computeHash(of fileURL: URL, md5: Bool = false) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+        defer { try? handle.close() }
+        let chunkSize = 1024 * 1024
+
+        if md5 {
+            var hasher = Insecure.MD5()
+            while true {
+                let data = handle.readData(ofLength: chunkSize)
+                if data.isEmpty { break }
+                hasher.update(data: data)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        } else {
+            var hasher = SHA256()
+            while true {
+                let data = handle.readData(ofLength: chunkSize)
+                if data.isEmpty { break }
+                hasher.update(data: data)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        }
+    }
+
+    // MARK: - Queue Dispatcher
+
+    private func pumpQueue() {
+        managerLock.lock()
+        let activeCount = downloads.values.filter { $0.status == .downloading || $0.status == .probing }.count
+        let availableSlots = max(0, maxConcurrentDownloads - activeCount)
+        let queued = downloads.values
+            .filter { $0.status == .queued }
+            .sorted { $0.addedDate < $1.addedDate }
+            .prefix(availableSlots)
+        let toStart = Array(queued)
+        for item in toStart {
+            item.status = .probing
+        }
+        managerLock.unlock()
+
+        for item in toStart {
+            startDownload(item, concurrency: item.concurrencyOverride ?? defaultConcurrency)
+        }
     }
 
     // MARK: - Download Execution
@@ -669,16 +1179,15 @@ public final class DownloadManager: @unchecked Sendable {
     private func startDownload(_ item: DownloadItem, concurrency: Int) {
         let task = Task { [weak self] in
             guard let self = self else { return }
-
-            item.status = .probing
-            self.notifyChange()
+            item.startedDate = Date()
+            self.notifyChange(force: true)
 
             do {
-                // Step 1: Probe URL
                 let probe = try await self.probe(item: item)
-                // A resumed transfer is only valid against the same bytes. If the ETag
-                // or the length moved, the old chunk map points at the wrong offsets and
-                // would produce a corrupt file, so start clean instead.
+                if let finalURL = probe.finalURL {
+                    item.url = finalURL
+                }
+
                 let hasProgress = item.downloadedBytes > 0 || item.chunks.contains { $0.downloadedBytes > 0 }
                 if hasProgress {
                     let etagChanged = probe.etag != nil && item.etag != nil && probe.etag != item.etag
@@ -697,46 +1206,52 @@ public final class DownloadManager: @unchecked Sendable {
                     item.filename = DownloadItem.sanitizeName(name, fallback: item.filename)
                 }
 
-                // If file is already completed
+                // Skip re-downloading if exact completed file already sits on disk.
                 if FileManager.default.fileExists(atPath: item.destinationFileURL.path) &&
                     item.totalBytes > 0 &&
-                    (try? FileManager.default.attributesOfItem(atPath: item.destinationFileURL.path)[.size] as? Int64) == item.totalBytes {
+                    (try? FileManager.default.attributesOfItem(atPath: item.destinationFileURL.path)[.size] as? Int64) == item.totalBytes &&
+                    item.downloadedBytes == 0 {
                     item.status = .completed
                     item.downloadedBytes = item.totalBytes
-                    self.notifyChange()
-                    #if canImport(AppKit)
-                    DispatchQueue.main.async {
-                        NSSound(named: "Glass")?.play()
-                    }
-                    #endif
+                    item.completionDate = Date()
+                    self.saveHistory()
+                    self.notifyChange(force: true)
+                    self.pumpQueue()
                     return
                 }
 
-                // Step 2: Plan Chunks if ranges supported and file > 1MB
                 let isMultiChunk = item.supportsRanges && item.totalBytes > 1_048_576 && concurrency > 1
 
                 if isMultiChunk {
-                    do {
-                        try await self.downloadParallel(item: item, concurrency: concurrency)
-                    } catch {
-                        if Task.isCancelled { return }
-                        // If parallel downloading fails (e.g. rate-limiting, range failure, 503),
-                        // seamlessly fall back to single-stream download!
-                        item.chunks.removeAll()
-                        item.downloadedBytes = 0
-                        try await self.downloadSingle(item: item)
-                    }
+                    try await self.downloadParallel(item: item, concurrency: concurrency)
                 } else {
                     try await self.downloadSingle(item: item)
                 }
 
-                // Step 3: Complete Download
                 try self.finalizeDownload(item: item)
+
+                // Optional SHA-256 / MD5 verification immediately after completion.
+                if let expected = item.expectedChecksum, !expected.isEmpty {
+                    let useMD5 = (expected.count == 32)
+                    if let actual = Self.computeHash(of: item.destinationFileURL, md5: useMD5) {
+                        item.verifiedChecksum = actual
+                        let ok = actual.lowercased() == expected.lowercased()
+                        item.checksumMatches = ok
+                        if !ok {
+                            throw DownloadError.checksumMismatch(expected: expected, actual: actual)
+                        }
+                    }
+                }
+
+                let elapsed = max(0.25, Date().timeIntervalSince(item.startedDate ?? Date()))
+                item.averageSpeedBytesPerSec = Double(item.downloadedBytes) / elapsed
                 item.status = .completed
                 item.completionDate = Date()
                 item.speedBytesPerSec = 0
+                item.activeStreamCount = 0
                 self.saveHistory()
-                self.notifyChange()
+                self.notifyChange(force: true)
+                self.onDownloadFinished?(item)
 
                 #if canImport(AppKit)
                 DispatchQueue.main.async {
@@ -745,24 +1260,30 @@ public final class DownloadManager: @unchecked Sendable {
                 }
                 #endif
 
+                self.pumpQueue()
             } catch {
-                if Task.isCancelled { return }
+                if Task.isCancelled || item.status == .paused {
+                    self.pumpQueue()
+                    return
+                }
                 item.status = .failed(error.localizedDescription)
                 item.speedBytesPerSec = 0
+                item.activeStreamCount = 0
                 self.saveHistory()
-                self.notifyChange()
+                self.notifyChange(force: true)
+                self.onDownloadFailed?(item, error.localizedDescription)
+                self.pumpQueue()
             }
         }
 
         item.addTask(task)
     }
 
-    // MARK: - Parallel Chunk Downloader
+    // MARK: - Parallel Chunk Downloader with Dynamic Work Stealing
 
     private func downloadParallel(item: DownloadItem, concurrency: Int) async throws {
         try ensureDiskSpace(for: item)
 
-        // Prepare part file
         let partPath = item.partFileURL.path
         if !FileManager.default.fileExists(atPath: partPath) {
             FileManager.default.createFile(atPath: partPath, contents: nil)
@@ -771,67 +1292,86 @@ public final class DownloadManager: @unchecked Sendable {
             try handle.close()
         }
 
-        // Initialize chunks if not already present
         if item.chunks.isEmpty {
             let total = item.totalBytes
-            let chunkSize = total / Int64(concurrency)
+            let initialCount = min(concurrency, max(2, Int(total / (512 * 1024))))
+            let chunkSize = total / Int64(initialCount)
             var newChunks: [ChunkState] = []
 
-            for i in 0..<concurrency {
+            for i in 0..<initialCount {
                 let start = Int64(i) * chunkSize
-                let end = (i == concurrency - 1) ? total - 1 : (start + chunkSize - 1)
-                newChunks.append(ChunkState(
-                    id: i,
-                    startByte: start,
-                    endByte: end,
-                    downloadedBytes: 0,
-                    assignedInterface: nil,
-                    isCompleted: false
-                ))
+                let end = (i == initialCount - 1) ? total - 1 : (start + chunkSize - 1)
+                newChunks.append(ChunkState(id: i, startByte: start, endByte: end))
             }
             item.chunks = newChunks
             saveMetadata(for: item)
         }
 
         item.status = .downloading
-        notifyChange()
+        notifyChange(force: true)
 
         let chunkFileHandle = try FileHandle(forWritingTo: item.partFileURL)
         let chunkWriter = ChunkFileWriter(handle: chunkFileHandle)
+        defer { try? chunkFileHandle.close() }
 
-        defer {
-            try? chunkFileHandle.close()
-        }
+        let interfaces = getCandidateInterfaces(for: item.linkPolicy)
+        let minStealBytes: Int64 = 2 * 1024 * 1024
 
-        // Available interfaces for load-balancing chunks
-        let interfaces = getCandidateInterfaces()
+        try await withThrowingTaskGroup(of: (Int, String?).self) { group in
+            var pendingQueue: [ChunkState] = item.snapshotChunks().filter { !$0.isCompleted }
+            var inFlight = 0
+            var assignIndex = 0
 
-        try await withThrowingTaskGroup(of: (Int, Int64).self) { group in
-            for index in 0..<item.chunks.count {
-                var chunk = item.chunks[index]
-                if chunk.isCompleted { continue }
+            func nextInterface(avoiding bad: String? = nil) -> String? {
+                guard !interfaces.isEmpty else { return nil }
+                if interfaces.count == 1 { return interfaces[0] }
+                for _ in 0..<interfaces.count {
+                    let candidate = interfaces[assignIndex % interfaces.count]
+                    assignIndex += 1
+                    if candidate != bad { return candidate }
+                }
+                return interfaces[0]
+            }
 
-                // Assign interface round-robin across candidate physical adapters
-                let iface = interfaces.isEmpty ? nil : interfaces[index % interfaces.count]
-                chunk.assignedInterface = iface
-                item.chunks[index] = chunk
-
+            func launch(_ chunk: ChunkState, preferredInterface: String?) {
+                let iface = preferredInterface
+                item.setChunkInterface(chunkId: chunk.id, interface: iface)
+                inFlight += 1
                 group.addTask {
-                    let downloaded = try await self.downloadChunk(
+                    try await self.downloadChunk(
                         item: item,
                         chunk: chunk,
                         writer: chunkWriter,
-                        interfaceName: iface,
-                        progressCallback: { _ in }
+                        initialInterface: iface,
+                        candidateInterfaces: interfaces
                     )
-                    return (chunk.id, downloaded)
+                    return (chunk.id, iface)
                 }
             }
 
-            for try await (chunkId, _) in group {
-                item.markChunkCompleted(chunkId: chunkId)
+            while inFlight < concurrency && !pendingQueue.isEmpty {
+                let nextChunk = pendingQueue.removeFirst()
+                launch(nextChunk, preferredInterface: nextInterface())
+            }
+
+            while let (finishedChunkId, finishedInterface) = try await group.next() {
+                inFlight -= 1
+                item.markChunkCompleted(chunkId: finishedChunkId)
                 saveMetadata(for: item)
                 notifyChange()
+
+                // Launch queued chunk first; otherwise steal half of the slowest remaining chunk!
+                while inFlight < concurrency {
+                    if !pendingQueue.isEmpty {
+                        let nextChunk = pendingQueue.removeFirst()
+                        launch(nextChunk, preferredInterface: finishedInterface ?? nextInterface())
+                    } else if let stolen = item.stealHalfOfLargestRemainingChunk(minSplitBytes: minStealBytes) {
+                        // Prefer the fast interface that just finished early!
+                        launch(stolen, preferredInterface: finishedInterface ?? nextInterface())
+                    } else {
+                        break
+                    }
+                }
             }
         }
     }
@@ -840,51 +1380,50 @@ public final class DownloadManager: @unchecked Sendable {
         item: DownloadItem,
         chunk: ChunkState,
         writer: ChunkFileWriter,
-        interfaceName: String?,
-        progressCallback: @escaping (Int64) -> Void
-    ) async throws -> Int64 {
-        var localChunk = chunk
+        initialInterface: String?,
+        candidateInterfaces: [String]
+    ) async throws {
+        var localDownloaded = chunk.downloadedBytes
         var attempts = 0
-        let maxAttempts = 4
-        var useProxy = true
+        let maxAttempts = 5
+        var currentInterface = initialInterface
+        var useProxy = useLocalProxyForChunks && localProxyPort > 0
 
-        while localChunk.downloadedBytes < localChunk.totalBytes && attempts < maxAttempts {
+        while attempts < maxAttempts {
+            let currentEnd = item.currentEndByte(for: chunk.id) ?? chunk.endByte
+            let targetTotal = max(0, currentEnd - chunk.startByte + 1)
+            if localDownloaded >= targetTotal { break }
+
             attempts += 1
             try Task.checkCancellation()
 
-            let currentOffset = localChunk.startByte + localChunk.downloadedBytes
-            guard currentOffset <= localChunk.endByte else { break }
+            let currentOffset = chunk.startByte + localDownloaded
+            guard currentOffset <= currentEnd else { break }
 
             var request = URLRequest(url: item.url)
-            request.setValue("bytes=\(currentOffset)-\(localChunk.endByte)", forHTTPHeaderField: "Range")
+            request.setValue("bytes=\(currentOffset)-\(currentEnd)", forHTTPHeaderField: "Range")
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             request.setValue("*/*", forHTTPHeaderField: "Accept")
             request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-
-            let ua = item.userAgent ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-            request.setValue(ua, forHTTPHeaderField: "User-Agent")
-
-            if let ref = item.referer, !ref.isEmpty {
-                request.setValue(ref, forHTTPHeaderField: "Referer")
-            }
-            if let cookies = item.cookies, !cookies.isEmpty {
-                request.setValue(cookies, forHTTPHeaderField: "Cookie")
-            }
+            request.setValue(item.userAgent ?? Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+            if let ref = item.referer, !ref.isEmpty { request.setValue(ref, forHTTPHeaderField: "Referer") }
+            if let cookies = item.cookies, !cookies.isEmpty { request.setValue(cookies, forHTTPHeaderField: "Cookie") }
 
             let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 30
+            config.timeoutIntervalForRequest = 25
             config.timeoutIntervalForResource = 3600
             config.waitsForConnectivity = true
+            config.httpMaximumConnectionsPerHost = 1
 
             if useProxy {
                 var proxyDict: [String: Any] = [
                     kCFNetworkProxiesSOCKSEnable as String: 1,
                     kCFNetworkProxiesSOCKSProxy as String: "127.0.0.1",
-                    kCFNetworkProxiesSOCKSPort as String: 1080
+                    kCFNetworkProxiesSOCKSPort as String: Int(localProxyPort)
                 ]
-                if let iface = interfaceName, !iface.isEmpty {
+                if let iface = currentInterface, !iface.isEmpty {
                     proxyDict[kCFProxyUsernameKey as String] = iface
-                    proxyDict[kCFProxyPasswordKey as String] = "merge"
+                    proxyDict[kCFProxyPasswordKey as String] = "netwich"
                 }
                 config.connectionProxyDictionary = proxyDict
             } else {
@@ -894,59 +1433,56 @@ public final class DownloadManager: @unchecked Sendable {
             do {
                 _ = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int64, Error>) in
                     let delegate = ChunkDownloadDelegate(
+                        item: item,
+                        chunkId: chunk.id,
                         startOffset: UInt64(currentOffset),
-                        endOffset: UInt64(localChunk.endByte),
                         writer: writer,
+                        limiter: bandwidthLimiter,
                         progressCallback: { bytesCount in
-                            localChunk.downloadedBytes += bytesCount
+                            localDownloaded += bytesCount
                             item.updateChunkProgress(
-                                chunkId: localChunk.id,
-                                chunkDownloaded: localChunk.downloadedBytes,
+                                chunkId: chunk.id,
+                                chunkDownloaded: localDownloaded,
                                 deltaBytes: bytesCount
                             )
-                            progressCallback(bytesCount)
                         },
                         continuation: continuation
                     )
 
                     let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
                     let task = session.dataTask(with: request)
+                    delegate.attach(task: task)
+                    item.registerURLTask(task)
                     task.resume()
                 }
-
-                if localChunk.downloadedBytes >= localChunk.totalBytes {
-                    break
-                }
             } catch {
-                if Task.isCancelled { throw error }
-                if let dlErr = error as? DownloadError, case .serverRejectedRanges = dlErr {
-                    throw dlErr
+                if Task.isCancelled || item.status == .paused { throw CancellationError() }
+                if let dlErr = error as? DownloadError {
+                    if case .serverRejectedRanges = dlErr { throw dlErr }
+                    if case .httpError(let code, _) = dlErr, code == 403 || code == 410 { throw dlErr }
                 }
 
-                // If proxy failed, immediately switch to direct connection for subsequent attempts
-                if useProxy {
+                // Fail over to a different healthy adapter instead of scrapping the whole file!
+                if candidateInterfaces.count > 1,
+                   let next = candidateInterfaces.first(where: { $0 != currentInterface }) {
+                    currentInterface = next
+                    item.setChunkInterface(chunkId: chunk.id, interface: next)
+                } else if useProxy {
                     useProxy = false
                 }
 
                 if attempts >= maxAttempts {
                     throw error
                 }
-
-                let backoffNanos = UInt64(attempts) * 400_000_000
-                try? await Task.sleep(nanoseconds: backoffNanos)
+                try? await Task.sleep(nanoseconds: UInt64(attempts) * 350_000_000)
             }
         }
 
-        // Retries exhausted. Reporting success here would mark the chunk complete and
-        // finalise a truncated file, so fail loudly and let the caller fall back.
-        guard localChunk.downloadedBytes >= localChunk.totalBytes else {
-            throw DownloadError.incompleteTransfer(
-                expected: localChunk.totalBytes,
-                actual: localChunk.downloadedBytes
-            )
+        let finalEnd = item.currentEndByte(for: chunk.id) ?? chunk.endByte
+        let expected = max(0, finalEnd - chunk.startByte + 1)
+        guard localDownloaded >= expected else {
+            throw DownloadError.incompleteTransfer(expected: expected, actual: localDownloaded)
         }
-
-        return localChunk.downloadedBytes
     }
 
     // MARK: - Single Stream Downloader (Fallback)
@@ -966,16 +1502,9 @@ public final class DownloadManager: @unchecked Sendable {
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             request.setValue("*/*", forHTTPHeaderField: "Accept")
             request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-
-            let ua = item.userAgent ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-            request.setValue(ua, forHTTPHeaderField: "User-Agent")
-
-            if let ref = item.referer, !ref.isEmpty {
-                request.setValue(ref, forHTTPHeaderField: "Referer")
-            }
-            if let cookies = item.cookies, !cookies.isEmpty {
-                request.setValue(cookies, forHTTPHeaderField: "Cookie")
-            }
+            request.setValue(item.userAgent ?? Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+            if let ref = item.referer, !ref.isEmpty { request.setValue(ref, forHTTPHeaderField: "Referer") }
+            if let cookies = item.cookies, !cookies.isEmpty { request.setValue(cookies, forHTTPHeaderField: "Cookie") }
 
             let isResuming = item.downloadedBytes > 0 && item.supportsRanges
             if isResuming {
@@ -1000,7 +1529,9 @@ public final class DownloadManager: @unchecked Sendable {
             do {
                 _ = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int64, Error>) in
                     let delegate = SingleStreamDownloadDelegate(
+                        item: item,
                         handle: handle,
+                        limiter: bandwidthLimiter,
                         isResuming: isResuming,
                         initialOffset: UInt64(item.downloadedBytes),
                         progressCallback: { bytesRead, totalBytes in
@@ -1014,32 +1545,24 @@ public final class DownloadManager: @unchecked Sendable {
 
                     let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
                     let task = session.dataTask(with: request)
+                    delegate.attach(task: task)
+                    item.registerURLTask(task)
                     task.resume()
                 }
-
                 try? handle.close()
 
-                if item.totalBytes > 0 && item.downloadedBytes >= item.totalBytes {
-                    break
-                }
-                if item.totalBytes <= 0 {
-                    break
-                }
+                if item.totalBytes > 0 && item.downloadedBytes >= item.totalBytes { break }
+                if item.totalBytes <= 0 { break }
             } catch {
                 try? handle.close()
-                if Task.isCancelled { throw error }
-                if attempts >= maxAttempts {
-                    throw error
-                }
-                let backoff = UInt64(attempts) * 600_000_000
-                try? await Task.sleep(nanoseconds: backoff)
+                if Task.isCancelled || item.status == .paused { throw CancellationError() }
+                if attempts >= maxAttempts { throw error }
+                try? await Task.sleep(nanoseconds: UInt64(attempts) * 500_000_000)
             }
         }
     }
 
     private func finalizeDownload(item: DownloadItem) throws {
-        // Verify the bytes on disk before promoting the part file. A short file that is
-        // renamed to its final name is indistinguishable from success later on.
         if item.totalBytes > 0 {
             let onDisk = (try? FileManager.default.attributesOfItem(atPath: item.partFileURL.path)[.size] as? Int64) ?? 0
             guard onDisk == item.totalBytes else {
@@ -1047,31 +1570,28 @@ public final class DownloadManager: @unchecked Sendable {
             }
         }
 
-        let dest = item.destinationFileURL
-        if FileManager.default.fileExists(atPath: dest.path) {
-            try FileManager.default.removeItem(at: dest)
-        }
-        try FileManager.default.moveItem(at: item.partFileURL, to: dest)
+        // Collision-safe final rename so existing user files are never silently overwritten.
+        let uniqueDest = DownloadItem.uniqueURL(for: item.destinationFolder, filename: item.filename)
+        item.filename = uniqueDest.lastPathComponent
+        try FileManager.default.moveItem(at: item.partFileURL, to: uniqueDest)
 
         persistenceQueue.sync {
             try? FileManager.default.removeItem(at: item.metaFileURL)
-            // Clean up any legacy .merge-meta.json file in the destination folder
             let legacyMeta = item.destinationFolder.appendingPathComponent("\(item.filename).merge-meta.json")
             try? FileManager.default.removeItem(at: legacyMeta)
         }
     }
 
-    // MARK: - URL Probe
+    // MARK: - URL Probe (supports RFC 5987 filename* + redirects)
 
     public struct ProbeInfo {
         public var contentLength: Int64
         public var supportsRanges: Bool
         public var etag: String?
         public var suggestedFilename: String?
+        public var finalURL: URL?
     }
 
-    /// Refuses a download that cannot possibly fit, instead of letting a sparse part
-    /// file fill the volume halfway through.
     private func ensureDiskSpace(for item: DownloadItem) throws {
         guard item.totalBytes > 0 else { return }
         let values = try? item.destinationFolder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
@@ -1083,57 +1603,43 @@ public final class DownloadManager: @unchecked Sendable {
     }
 
     private func probe(item: DownloadItem) async throws -> ProbeInfo {
-        let ua = item.userAgent ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
         config.connectionProxyDictionary = [:]
         let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
 
         var response: HTTPURLResponse?
+        var finalURL: URL?
 
-        // Attempt 1: Standard HEAD request (clean, no Range header)
+        func applyHeaders(_ req: inout URLRequest) {
+            req.setValue(item.userAgent ?? Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("*/*", forHTTPHeaderField: "Accept")
+            req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            if let ref = item.referer, !ref.isEmpty { req.setValue(ref, forHTTPHeaderField: "Referer") }
+            if let cookies = item.cookies, !cookies.isEmpty { req.setValue(cookies, forHTTPHeaderField: "Cookie") }
+        }
+
+        // Attempt 1: HEAD
         var headReq = URLRequest(url: item.url)
         headReq.httpMethod = "HEAD"
-        headReq.setValue(ua, forHTTPHeaderField: "User-Agent")
-        headReq.setValue("*/*", forHTTPHeaderField: "Accept")
-        headReq.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        if let ref = item.referer, !ref.isEmpty {
-            headReq.setValue(ref, forHTTPHeaderField: "Referer")
-        }
-        if let cookies = item.cookies, !cookies.isEmpty {
-            headReq.setValue(cookies, forHTTPHeaderField: "Cookie")
+        applyHeaders(&headReq)
+        if let (_, res) = try? await session.data(for: headReq),
+           let httpRes = res as? HTTPURLResponse,
+           (200...299).contains(httpRes.statusCode) {
+            response = httpRes
+            finalURL = httpRes.url
         }
 
-        do {
-            let (_, res) = try await session.data(for: headReq)
-            if let httpRes = res as? HTTPURLResponse, (200...299).contains(httpRes.statusCode) {
-                response = httpRes
-            }
-        } catch {
-            // HEAD failed or rejected, fall through to GET probe
-        }
-
-        // Attempt 2: GET with bytes=0-0 to inspect headers without buffering body
+        // Attempt 2: header-only GET with Range: bytes=0-0
         if response == nil {
             var getReq = URLRequest(url: item.url)
             getReq.httpMethod = "GET"
             getReq.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-            getReq.setValue(ua, forHTTPHeaderField: "User-Agent")
-            getReq.setValue("*/*", forHTTPHeaderField: "Accept")
-            getReq.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            if let ref = item.referer, !ref.isEmpty {
-                getReq.setValue(ref, forHTTPHeaderField: "Referer")
-            }
-            if let cookies = item.cookies, !cookies.isEmpty {
-                getReq.setValue(cookies, forHTTPHeaderField: "Cookie")
-            }
-
+            applyHeaders(&getReq)
             if let httpRes = await headerOnlyResponse(for: getReq, session: session) {
                 response = httpRes
-            } else if let (_, res) = try? await session.data(for: headReq), let httpRes = res as? HTTPURLResponse {
-                // If bytes probe failed, retry once more with plain request
-                response = httpRes
+                finalURL = httpRes.url
             }
         }
 
@@ -1143,76 +1649,79 @@ public final class DownloadManager: @unchecked Sendable {
 
         if http.statusCode == 403 || http.statusCode == 410 {
             let msg = HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
-            throw DownloadError.httpError(statusCode: http.statusCode, message: "Download link expired or unauthorized (\(msg)). Please copy a fresh link.")
+            throw DownloadError.httpError(statusCode: http.statusCode, message: "Download link expired or denied (\(msg)). Refresh the link to resume.")
         }
 
         var len: Int64 = -1
         if let cl = http.value(forHTTPHeaderField: "Content-Length"), let parsed = Int64(cl) {
             len = parsed
         }
-        if let cr = http.value(forHTTPHeaderField: "Content-Range") {
-            if let totalStr = cr.components(separatedBy: "/").last, let total = Int64(totalStr) {
-                len = total
-            }
+        if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+           let totalStr = cr.components(separatedBy: "/").last,
+           let total = Int64(totalStr) {
+            len = total
         }
 
-        // Range support detection:
-        // Must verify that server actually serves HTTP 206 Partial Content when requested,
-        // because some servers advertise Accept-Ranges: bytes but ignore Range headers.
         var supportsRanges = (http.statusCode == 206)
         if !supportsRanges && (http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased().contains("bytes") ?? false) {
-            var rangeCheck = URLRequest(url: item.url)
+            var rangeCheck = URLRequest(url: finalURL ?? item.url)
             rangeCheck.httpMethod = "GET"
             rangeCheck.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-            rangeCheck.setValue(ua, forHTTPHeaderField: "User-Agent")
-            rangeCheck.setValue("*/*", forHTTPHeaderField: "Accept")
-            rangeCheck.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            if let ref = item.referer, !ref.isEmpty { rangeCheck.setValue(ref, forHTTPHeaderField: "Referer") }
-            if let cookies = item.cookies, !cookies.isEmpty { rangeCheck.setValue(cookies, forHTTPHeaderField: "Cookie") }
-
+            applyHeaders(&rangeCheck)
             if let rangeHttp = await headerOnlyResponse(for: rangeCheck, session: session), rangeHttp.statusCode == 206 {
                 supportsRanges = true
             }
         }
 
         let etag = http.value(forHTTPHeaderField: "ETag")
-
-        var filename: String? = nil
-        if let cd = http.value(forHTTPHeaderField: "Content-Disposition") {
-            if let match = cd.range(of: "filename=\"([^\"]+)\"", options: .regularExpression) {
-                let sub = cd[match]
-                filename = sub.replacingOccurrences(of: "filename=", with: "").replacingOccurrences(of: "\"", with: "")
-            } else if let match = cd.range(of: "filename=([^;]+)", options: .regularExpression) {
-                let sub = cd[match]
-                filename = sub.replacingOccurrences(of: "filename=", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
+        let filename = Self.parseContentDispositionFilename(http.value(forHTTPHeaderField: "Content-Disposition"))
 
         return ProbeInfo(
             contentLength: len,
             supportsRanges: supportsRanges,
             etag: etag,
-            suggestedFilename: filename
+            suggestedFilename: filename,
+            finalURL: finalURL
         )
     }
 
-    /// Issues a request and returns only its headers.
-    ///
-    /// `session.data(for:)` buffers the whole body. Against a server that ignores
-    /// `Range: bytes=0-0` that means reading an entire multi-gigabyte file into memory
-    /// just to read `Content-Length` — an instant out-of-memory crash. `bytes(for:)`
-    /// stops at the headers and cancels the transfer when the stream is dropped.
+    public static func parseContentDispositionFilename(_ header: String?) -> String? {
+        guard let cd = header, !cd.isEmpty else { return nil }
+        // RFC 5987: filename*=UTF-8''my%20file.zip
+        if let range = cd.range(of: "filename\\*=[A-Za-z0-9-]+''([^;]+)", options: [.regularExpression, .caseInsensitive]) {
+            let sub = String(cd[range])
+            if let quotes = sub.range(of: "''") {
+                let encoded = String(sub[quotes.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return encoded.removingPercentEncoding ?? encoded
+            }
+        }
+        if let range = cd.range(of: "filename=\"([^\"]+)\"", options: [.regularExpression, .caseInsensitive]) {
+            let sub = String(cd[range])
+            return sub.dropFirst("filename=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        }
+        if let range = cd.range(of: "filename=([^;]+)", options: [.regularExpression, .caseInsensitive]) {
+            let sub = String(cd[range])
+            return sub.dropFirst("filename=".count).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
     private func headerOnlyResponse(for request: URLRequest, session: URLSession) async -> HTTPURLResponse? {
         do {
             let (stream, response) = try await session.bytes(for: request)
-            withExtendedLifetime(stream) {} // releasing the stream cancels the body
+            withExtendedLifetime(stream) {}
             return response as? HTTPURLResponse
         } catch {
             return nil
         }
     }
 
-    // MARK: - State Persistence & Speed Calculation
+    // MARK: - Persistence & Telemetry
+
+    private static var defaultUserAgent: String {
+        let ver = BrowserBridgeServer.appVersion
+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Netwich/\(ver) Safari/537.36"
+    }
 
     private func saveMetadata(for item: DownloadItem) {
         guard item.status != .completed else { return }
@@ -1223,7 +1732,7 @@ public final class DownloadManager: @unchecked Sendable {
             destinationPath: item.destinationFolder.path,
             totalBytes: item.totalBytes,
             etag: item.etag,
-            chunks: item.chunks,
+            chunks: item.snapshotChunks(),
             supportsRanges: item.supportsRanges
         )
         persistenceQueue.async {
@@ -1235,6 +1744,9 @@ public final class DownloadManager: @unchecked Sendable {
     }
 
     private var historyFileURL: URL {
+        if let customHistoryFileURL {
+            return customHistoryFileURL
+        }
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let netwichDir = appSupport.appendingPathComponent("Netwich", isDirectory: true)
         let legacyMergeDir = appSupport.appendingPathComponent("Merge", isDirectory: true)
@@ -1262,7 +1774,14 @@ public final class DownloadManager: @unchecked Sendable {
                 isCompleted: item.status == .completed,
                 addedDate: item.addedDate,
                 completionDate: item.completionDate,
-                chunks: item.chunks
+                chunks: item.snapshotChunks(),
+                etag: item.etag,
+                supportsRanges: item.supportsRanges,
+                expectedChecksum: item.expectedChecksum,
+                verifiedChecksum: item.verifiedChecksum,
+                linkPolicy: item.linkPolicy,
+                averageSpeedBytesPerSec: item.averageSpeedBytesPerSec,
+                stolenSplits: item.stolenSplits
             )
         }
         managerLock.unlock()
@@ -1276,94 +1795,88 @@ public final class DownloadManager: @unchecked Sendable {
     }
 
     private func restoreSavedDownloads() {
-        // Load from centralized history file first
         if let data = try? Data(contentsOf: historyFileURL),
            let records = try? JSONDecoder().decode([DownloadRecord].self, from: data) {
             managerLock.lock()
             for record in records {
                 let folder = URL(fileURLWithPath: record.destinationFolder)
-                let item = DownloadItem(id: record.id, url: record.url, filename: record.filename, destinationFolder: folder)
+                let item = DownloadItem(
+                    id: record.id,
+                    url: record.url,
+                    filename: record.filename,
+                    destinationFolder: folder,
+                    expectedChecksum: record.expectedChecksum,
+                    linkPolicy: record.linkPolicy ?? .allLinks
+                )
                 item.totalBytes = record.totalBytes
                 item.downloadedBytes = record.downloadedBytes
                 item.addedDate = record.addedDate
                 item.completionDate = record.completionDate
                 item.chunks = record.chunks
-                if record.isCompleted {
-                    item.status = .completed
-                } else {
-                    item.status = .paused
-                }
+                item.etag = record.etag
+                item.supportsRanges = record.supportsRanges ?? false
+                item.verifiedChecksum = record.verifiedChecksum
+                item.averageSpeedBytesPerSec = record.averageSpeedBytesPerSec ?? 0
+                item.stolenSplits = record.stolenSplits ?? 0
+                item.status = record.isCompleted ? .completed : .paused
                 downloads[item.id] = item
             }
             managerLock.unlock()
             return
         }
-
-        // Fallback: check destination directory for .merge-meta.json
-        guard let files = try? FileManager.default.contentsOfDirectory(at: defaultDestination, includingPropertiesForKeys: nil) else {
-            return
-        }
-
-        for file in files where file.pathExtension == "json" && file.lastPathComponent.contains(".merge-meta") {
-            if let data = try? Data(contentsOf: file),
-               let meta = try? JSONDecoder().decode(DownloadMeta.self, from: data) {
-                let folder = URL(fileURLWithPath: meta.destinationPath)
-                let item = DownloadItem(id: meta.id, url: meta.url, filename: meta.filename, destinationFolder: folder)
-                item.totalBytes = meta.totalBytes
-                item.etag = meta.etag
-                item.supportsRanges = meta.supportsRanges
-                item.chunks = meta.chunks
-
-                // If final destination file exists and no part file remains, clean up the stale meta file
-                if FileManager.default.fileExists(atPath: item.destinationFileURL.path) &&
-                   !FileManager.default.fileExists(atPath: item.partFileURL.path) {
-                    try? FileManager.default.removeItem(at: file)
-                    continue
-                }
-
-                item.status = .paused
-                item.downloadedBytes = meta.chunks.reduce(0) { $0 + $1.downloadedBytes }
-
-                managerLock.lock()
-                downloads[item.id] = item
-                managerLock.unlock()
-            }
-        }
     }
 
     private func updateSpeeds() {
+        var anyActive = false
         managerLock.lock()
         for item in downloads.values {
             if item.status == .downloading {
-                let previous = lastRecordedBytes[item.id] ?? 0
+                anyActive = true
+                let previous = lastRecordedBytes[item.id] ?? item.downloadedBytes
                 let current = item.downloadedBytes
-                let delta = max(0, current - previous)
-                item.speedBytesPerSec = Double(delta)
+                let rawDelta = Double(max(0, current - previous))
+                // EWMA smoothing keeps speed & ETA calm and readable instead of bouncing wildly.
+                item.speedBytesPerSec = item.speedBytesPerSec == 0
+                    ? rawDelta
+                    : (0.45 * rawDelta + 0.55 * item.speedBytesPerSec)
                 lastRecordedBytes[item.id] = current
             } else {
                 item.speedBytesPerSec = 0
             }
         }
         managerLock.unlock()
-        notifyChange()
+        if anyActive {
+            notifyChange()
+        }
     }
 
-    private func getCandidateInterfaces() -> [String] {
+    private func getCandidateInterfaces(for policy: DownloadLinkPolicy) -> [String] {
+        switch policy {
+        case .pinned(let iface):
+            return [iface]
+        case .unmeteredOnly:
+            if let sched = scheduler {
+                let unmetered = sched.snapshot()
+                    .filter { $0.tier > .down && $0.isEnabled && $0.role != .disabled && !$0.isMetered && !$0.isCapped }
+                    .map { $0.id.name }
+                if !unmetered.isEmpty { return unmetered }
+            }
+        case .allLinks:
+            break
+        }
+
         if let sched = scheduler {
             let active = sched.snapshot()
-                .filter { $0.tier > .down && $0.isEnabled }
+                .filter { $0.tier > .down && $0.isEnabled && $0.role != .disabled && !$0.isCapped }
+                .sorted { $0.weightMbps > $1.weightMbps }
                 .map { $0.id.name }
-            if !active.isEmpty {
-                return active
-            }
+            if !active.isEmpty { return active }
         }
 
         let addresses = InterfaceScanner.scan()
         return addresses
-            .filter { name, entry in
-                !InterfaceScanner.isVirtual(name) && InterfaceScanner.hasRoutableAddress(entry)
-            }
-            .map { $0.key }
+            .filter { !InterfaceScanner.isVirtual($0.key) && InterfaceScanner.hasRoutableAddress($0.value) }
+            .map(\.key)
             .sorted()
     }
 

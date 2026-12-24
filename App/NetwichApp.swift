@@ -19,7 +19,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // Restores the user's original proxy configuration on the way out.
         appState?.cleanupOnQuit()
     }
 }
@@ -37,13 +36,20 @@ struct NetwichApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
-        .defaultSize(width: 1140, height: 780)
+        .defaultSize(width: 1180, height: 800)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Download…") {
+                Button("New Download...") {
                     NotificationCenter.default.post(name: .openNewDownloadSheet, object: nil)
                 }
                 .keyboardShortcut("n", modifiers: .command)
+
+                Button("Batch Import Links...") {
+                    NotificationCenter.default.post(name: .openBatchDownloadSheet, object: nil)
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+
+                Divider()
 
                 Button("Resume All Downloads") { state.resumeAllDownloads() }
                     .keyboardShortcut("r", modifiers: [.command, .option])
@@ -63,6 +69,50 @@ struct NetwichApp: App {
                 }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
                 .disabled(state.phase == .activating)
+
+                Divider()
+
+                ForEach(AggregationMode.allCases) { mode in
+                    Button {
+                        state.mode = mode
+                    } label: {
+                        if state.mode == mode {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Text(mode.title)
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button("Copy Terminal Proxy Command") {
+                    state.copyProxyCommand()
+                }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+
+                Button("Run Diagnostics") {
+                    NotificationCenter.default.post(name: .selectTab, object: "diagnostics")
+                    Task { await state.runDiagnostics() }
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+            }
+
+            CommandMenu("View") {
+                Button("Overview") { NotificationCenter.default.post(name: .selectTab, object: "overview") }
+                    .keyboardShortcut("1", modifiers: .command)
+                Button("Connections & Rules") { NotificationCenter.default.post(name: .selectTab, object: "connections") }
+                    .keyboardShortcut("2", modifiers: .command)
+                Button("Downloads") { NotificationCenter.default.post(name: .selectTab, object: "downloads") }
+                    .keyboardShortcut("3", modifiers: .command)
+                Button("History") { NotificationCenter.default.post(name: .selectTab, object: "history") }
+                    .keyboardShortcut("4", modifiers: .command)
+                Button("Diagnostics") { NotificationCenter.default.post(name: .selectTab, object: "diagnostics") }
+                    .keyboardShortcut("5", modifiers: .command)
+                Button("Browser Extension") { NotificationCenter.default.post(name: .selectTab, object: "extensionPack") }
+                    .keyboardShortcut("6", modifiers: .command)
+                Button("Settings") { NotificationCenter.default.post(name: .selectTab, object: "settings") }
+                    .keyboardShortcut("7", modifiers: .command)
             }
         }
 
@@ -71,7 +121,7 @@ struct NetwichApp: App {
         } label: {
             HStack(spacing: 4) {
                 NetwichBrand.menuBarIcon(active: state.isOn)
-                if state.isOn, state.currentDownloadSpeedBytesPerSec > 50_000 {
+                if state.showSpeedInMenuBar && (state.isOn || state.activeDownloadsCount > 0) && state.currentDownloadSpeedBytesPerSec > 20_000 {
                     Text(ByteFormat.rate(state.currentDownloadSpeedBytesPerSec))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                 }
@@ -84,24 +134,20 @@ struct NetwichApp: App {
                 AuroraBackdrop(isActive: state.isOn)
                 SettingsView(state: state)
             }
-            .frame(width: 660, height: 680)
+            .frame(width: 720, height: 680)
         }
     }
 
-    /// `netwich://download?url=…` and the legacy `merge://` scheme.
     private func handleURL(_ url: URL) {
         state.activateWindow()
-
         guard url.scheme == "netwich" || url.scheme == "merge" else { return }
 
-        // netwich://tab/<overview|downloads|history|browser|tethering|settings>
         if url.host == "tab" {
             let name = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             NotificationCenter.default.post(name: .selectTab, object: name.isEmpty ? "overview" : name)
             return
         }
 
-        // netwich://setup opens the onboarding/permissions setup sheet.
         if url.host == "setup" {
             NotificationCenter.default.post(name: .openSetupSheet, object: nil)
             return
@@ -116,7 +162,6 @@ struct NetwichApp: App {
             return
         }
 
-        // `netwich://open` just brings the window forward.
         if url.host == "open" || url.path.isEmpty {
             state.activateWindow()
         }
@@ -125,6 +170,7 @@ struct NetwichApp: App {
 
 extension Notification.Name {
     static let openNewDownloadSheet = Notification.Name("dev.parth.netwich.openNewDownload")
+    static let openBatchDownloadSheet = Notification.Name("dev.parth.netwich.openBatchDownload")
     static let openSetupSheet = Notification.Name("dev.parth.netwich.openSetup")
     static let selectTab = Notification.Name("dev.parth.netwich.selectTab")
 }

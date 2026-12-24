@@ -13,6 +13,7 @@ export interface BridgeDownloadItem {
   downloadedBytes: number;
   totalBytes: number;
   speedBytesPerSec: number;
+  chunkCount?: number;
   etaSeconds?: number;
   destinationPath?: string;
   addedDate?: number;
@@ -23,6 +24,7 @@ export interface AppStatus {
   version: string;
   connected: boolean;
   isAggregating: boolean;
+  mode?: string;
   speedBytesPerSec: number;
   activeConnections: number;
   linkCount: number;
@@ -127,7 +129,7 @@ export async function sendDownloadHandoff(
   }
 }
 
-export async function confirmDownloadHandoff(handoff: { port: number; token: string }): Promise<boolean> {
+export async function confirmDownloadHandoff(handoff: { port: number; token: string }): Promise<{ ok: boolean; id?: string }> {
   try {
     const res = await fetch(`http://127.0.0.1:${handoff.port}/confirm`, {
       method: 'POST',
@@ -135,10 +137,16 @@ export async function confirmDownloadHandoff(handoff: { port: number; token: str
       body: JSON.stringify({ token: handoff.token }),
       signal: AbortSignal.timeout(3000)
     });
-    return res.ok;
+    if (!res.ok) return { ok: false };
+    const body = await res.json().catch(() => ({ ok: true }));
+    return { ok: Boolean(body.ok !== false), id: body.id };
   } catch {
-    return false;
+    return { ok: false };
   }
+}
+
+export async function setAggregationMode(mode: 'stack' | 'failover' | 'sticky' | 'dataSaver'): Promise<boolean> {
+  return sendDownloadAction('/mode', { mode });
 }
 
 async function sendDownloadAction(path: string, payload: any): Promise<boolean> {

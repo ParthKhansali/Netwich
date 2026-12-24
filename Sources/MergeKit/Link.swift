@@ -40,6 +40,34 @@ public enum LinkKind: String, Codable, Sendable {
     }
 }
 
+/// How the scheduler treats a link under Smart Stack, Failover, Sticky, and Data Saver modes.
+public enum LinkRole: String, Codable, Sendable, CaseIterable, Identifiable {
+    case auto
+    case primary
+    case backup
+    case disabled
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .auto: return "Auto"
+        case .primary: return "Primary"
+        case .backup: return "Backup"
+        case .disabled: return "Off"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .auto: return "Participates normally"
+        case .primary: return "Preferred first choice"
+        case .backup: return "Used when primary drops"
+        case .disabled: return "Ignored by Netwich"
+        }
+    }
+}
+
 /// Health of a link, ordered so `> .down` means "usable".
 public enum HealthTier: Int, Codable, Sendable, Comparable, CaseIterable {
     case down = 0
@@ -58,6 +86,9 @@ public struct LinkCandidate: Codable, Sendable, Equatable {
     public var isEnabled: Bool
     /// When set, overrides the measured throughput as the scheduling weight.
     public var manualWeightMbps: Double?
+    public var role: LinkRole
+    public var isMetered: Bool
+    public var isCapped: Bool
 
     public init(
         id: LinkID,
@@ -65,7 +96,10 @@ public struct LinkCandidate: Codable, Sendable, Equatable {
         supportsV4: Bool,
         supportsV6: Bool,
         isEnabled: Bool = true,
-        manualWeightMbps: Double? = nil
+        manualWeightMbps: Double? = nil,
+        role: LinkRole = .auto,
+        isMetered: Bool = false,
+        isCapped: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -73,6 +107,9 @@ public struct LinkCandidate: Codable, Sendable, Equatable {
         self.supportsV6 = supportsV6
         self.isEnabled = isEnabled
         self.manualWeightMbps = manualWeightMbps
+        self.role = role
+        self.isMetered = isMetered
+        self.isCapped = isCapped
     }
 }
 
@@ -91,6 +128,11 @@ public struct LinkSnapshot: Codable, Sendable, Equatable, Identifiable {
     public var supportsV4: Bool
     public var supportsV6: Bool
     public var isEnabled: Bool
+    public var rttMs: Double
+    public var role: LinkRole
+    public var isMetered: Bool
+    public var isCapped: Bool
+    public var lastError: String?
 
     public init(
         id: LinkID,
@@ -105,7 +147,12 @@ public struct LinkSnapshot: Codable, Sendable, Equatable, Identifiable {
         flows: Int,
         supportsV4: Bool,
         supportsV6: Bool,
-        isEnabled: Bool
+        isEnabled: Bool,
+        rttMs: Double = 0,
+        role: LinkRole = .auto,
+        isMetered: Bool = false,
+        isCapped: Bool = false,
+        lastError: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -120,5 +167,10 @@ public struct LinkSnapshot: Codable, Sendable, Equatable, Identifiable {
         self.supportsV4 = supportsV4
         self.supportsV6 = supportsV6
         self.isEnabled = isEnabled
+        self.rttMs = rttMs
+        self.role = role
+        self.isMetered = isMetered
+        self.isCapped = isCapped
+        self.lastError = lastError
     }
 }

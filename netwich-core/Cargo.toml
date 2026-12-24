@@ -1,0 +1,13 @@
+[package]
+name = "netwich-core"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Lightweight zero-dependency multi-interface SOCKS5 and HTTP CONNECT proxy for Windows, macOS, and Linux."
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

@@ -7,24 +7,8 @@ import AppKit
 /// Loopback HTTP bridge used by the Netwich browser extensions.
 ///
 /// Runs on 127.0.0.1:19288 (falling back to 19289/19290) and speaks a small JSON
-/// protocol: `GET /ping`, `/status`, `POST /add`, `/confirm`, `/open`, and download
-/// controls.
-///
-/// ## Security model
-///
-/// A loopback HTTP server is reachable by *every* web page the user visits, so the
-/// protocol has to assume the caller is hostile until proven otherwise:
-///
-/// - **Origin allowlist.** Extension-origin requests (`chrome-extension://`,
-///   `moz-extension://`, `safari-web-extension://`) are accepted. A page-initiated
-///   request always carries an `http(s)://` origin, which is rejected with 403.
-///   The old code reflected *any* origin in `Access-Control-Allow-Origin`, which let a
-///   random site read the user's download history — including absolute file paths.
-/// - **No wildcard CORS.** The response only ever echoes a validated extension origin.
-/// - **Bounded parsing.** The request is read until the header terminator and then
-///   exactly `Content-Length` bytes, so large cookie payloads are not truncated.
-/// - **Bounded state.** Pending offers are capped so a hostile caller cannot grow the
-///   queue without limit.
+/// protocol: `GET /ping`, `/status`, `POST /add`, `/confirm`, `/mode`, `/open`, and
+/// download controls. Strictly rejects web origins with 403 and never uses wildcard CORS.
 public final class BrowserBridgeServer: @unchecked Sendable {
     public static let standardPorts: [UInt16] = [19288, 19289, 19290]
 
@@ -78,6 +62,7 @@ public final class BrowserBridgeServer: @unchecked Sendable {
     private var pendingOffers: [String: BridgeAddRequest] = [:]
 
     public var statusProvider: (@Sendable () -> [String: Any])?
+    public var modeHandler: (@Sendable (AggregationMode) -> Void)?
     public var openAppHandler: (@Sendable () -> Void)?
 
     public init(downloadManager: DownloadManager = .shared) {
@@ -176,7 +161,10 @@ public final class BrowserBridgeServer: @unchecked Sendable {
             }
 
             guard clientSock >= 0 else {
-                if !isRunning { break }
+                lock.lock()
+                let stillRunning = isRunning
+                lock.unlock()
+                if !stillRunning { break }
                 Thread.sleep(forTimeInterval: 0.05)
                 continue
             }
@@ -203,11 +191,6 @@ public final class BrowserBridgeServer: @unchecked Sendable {
         case rejected
     }
 
-    /// Extension origins are trusted; web origins are not.
-    ///
-    /// Browsers attach `Origin` to every cross-origin fetch and form POST, so a page
-    /// cannot hide. Requests with no `Origin` at all come from native clients such as
-    /// the tests and `netwich://` handoffs.
     private static func verifyOrigin(_ origin: String?) -> OriginVerdict {
         guard let origin, !origin.isEmpty else { return .allowed(nil) }
         let lower = origin.lowercased()
@@ -221,7 +204,6 @@ public final class BrowserBridgeServer: @unchecked Sendable {
     private func handleConnection(clientSock: Int32) {
         defer { close(clientSock) }
 
-        // Bound how long a single request may take so a stalled client cannot pin a thread.
         var timeout = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -233,7 +215,6 @@ public final class BrowserBridgeServer: @unchecked Sendable {
 
         let verdict = Self.verifyOrigin(request.origin)
         guard case .allowed(let echoOrigin) = verdict else {
-            // No CORS headers: the browser will also refuse to hand the body to the page.
             send(socket: clientSock, status: "403 Forbidden", headers: "", body: Data("{\"error\":\"origin_not_allowed\"}".utf8))
             return
         }
@@ -264,6 +245,9 @@ public final class BrowserBridgeServer: @unchecked Sendable {
             DispatchQueue.main.async { [weak self] in self?.openAppHandler?() }
             sendJSONString(socket: clientSock, cors: cors, json: "{\"ok\":true}")
 
+        case ("POST", "/mode"):
+            handleMode(socket: clientSock, cors: cors, body: request.body)
+
         case ("POST", "/add"):
             handleAdd(socket: clientSock, cors: cors, body: request.body)
 
@@ -284,7 +268,18 @@ public final class BrowserBridgeServer: @unchecked Sendable {
         }
     }
 
-    // MARK: - Endpoint handlers
+    // MARK: - Handlers
+
+    private func handleMode(socket clientSock: Int32, cors: String, body: Data) {
+        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let raw = json["mode"] as? String,
+              let mode = AggregationMode(rawValue: raw) else {
+            sendJSONString(socket: clientSock, cors: cors, json: "{\"error\":\"invalid_mode\"}")
+            return
+        }
+        DispatchQueue.main.async { [weak self] in self?.modeHandler?(mode) }
+        sendJSONString(socket: clientSock, cors: cors, json: "{\"ok\":true,\"mode\":\"\(mode.rawValue)\"}")
+    }
 
     private func handleAdd(socket clientSock: Int32, cors: String, body: Data) {
         guard let req = try? JSONDecoder().decode(BridgeAddRequest.self, from: body),
@@ -298,7 +293,6 @@ public final class BrowserBridgeServer: @unchecked Sendable {
         let token = UUID().uuidString
         lock.lock()
         if pendingOffers.count >= Limits.maxPendingOffers {
-            // Drop the oldest offer rather than growing without bound.
             if let oldest = pendingOffers.keys.first {
                 pendingOffers.removeValue(forKey: oldest)
             }
@@ -336,14 +330,14 @@ public final class BrowserBridgeServer: @unchecked Sendable {
             cookieHeader = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
         }
 
-        downloadManager.addDownload(
+        let item = downloadManager.addDownload(
             url: url,
             customFilename: offer.fileName,
             userAgent: offer.browser?.userAgent,
             referer: offer.browser?.referer ?? offer.pageUrl,
             cookies: cookieHeader
         )
-        sendJSONString(socket: clientSock, cors: cors, json: "{\"ok\":true}")
+        sendJSONString(socket: clientSock, cors: cors, json: "{\"ok\":true,\"id\":\"\(item.id.uuidString)\"}")
     }
 
     private func handleDownloadAction(socket clientSock: Int32, cors: String, path: String, body: Data) {
@@ -413,6 +407,7 @@ public final class BrowserBridgeServer: @unchecked Sendable {
                 "downloadedBytes": item.downloadedBytes,
                 "totalBytes": item.totalBytes,
                 "speedBytesPerSec": item.speedBytesPerSec,
+                "chunkCount": item.chunks.count,
                 "destinationPath": item.destinationFileURL.path,
                 "addedDate": item.addedDate.timeIntervalSince1970
             ]
@@ -438,8 +433,8 @@ public final class BrowserBridgeServer: @unchecked Sendable {
         }
     }
 
-    static var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0"
+    public static var appVersion: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.2.0"
     }
 
     // MARK: - Wire format

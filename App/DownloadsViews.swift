@@ -2,8 +2,6 @@ import AppKit
 import MergeKit
 import SwiftUI
 
-// MARK: - Scope
-
 enum DownloadScope {
     case active
     case completed
@@ -11,9 +9,7 @@ enum DownloadScope {
 
 private enum DownloadSort: String, CaseIterable, Identifiable {
     case recent, oldest, name, size
-
     var id: String { rawValue }
-
     var title: String {
         switch self {
         case .recent: return "Newest first"
@@ -26,9 +22,7 @@ private enum DownloadSort: String, CaseIterable, Identifiable {
 
 private enum StatusFilter: String, CaseIterable, Identifiable {
     case all, downloading, paused, failed
-
     var id: String { rawValue }
-
     var title: String {
         switch self {
         case .all: return "All"
@@ -39,29 +33,36 @@ private enum StatusFilter: String, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - Downloads page
-
 struct DownloadsPage: View {
+    @Environment(\.colorScheme) private var scheme
     @Bindable var state: AppState
     var scope: DownloadScope
     var onNewDownload: () -> Void
+    var onBatchDownload: () -> Void
 
     @State private var search = ""
     @State private var filter: StatusFilter = .all
+    @State private var categoryFilter: DownloadCategory? = nil
     @State private var sort: DownloadSort = .recent
     @State private var selectionMode = false
     @State private var selected: Set<UUID> = []
     @State private var confirmDelete = false
     @State private var confirmClear = false
+    @State private var refreshTarget: DownloadItem? = nil
+    @State private var checksumTarget: DownloadItem? = nil
 
     var body: some View {
         VStack(spacing: 0) {
             toolbar
-            Divider().overlay(Color.white.opacity(0.06))
+            Divider().overlay(Palette.cardBorder(scheme, opacity: 0.08))
             summary
 
+            if scope == .active, let clipURL = clipboardURL {
+                clipboardBanner(clipURL)
+            }
+
             if items.isEmpty {
-                EmptyDownloads(scope: scope, onNewDownload: onNewDownload)
+                EmptyDownloads(scope: scope, onNewDownload: onNewDownload, onBatchDownload: onBatchDownload)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(spacing: 9) {
@@ -72,18 +73,23 @@ struct DownloadsPage: View {
                                 selectionMode: selectionMode,
                                 isSelected: selected.contains(item.id),
                                 onToggle: {
-                                    if selected.contains(item.id) {
-                                        selected.remove(item.id)
-                                    } else {
-                                        selected.insert(item.id)
-                                    }
-                                }
+                                    if selected.contains(item.id) { selected.remove(item.id) }
+                                    else { selected.insert(item.id) }
+                                },
+                                onRefreshLink: { refreshTarget = item },
+                                onVerifyChecksum: { checksumTarget = item }
                             )
                         }
                     }
                     .padding(16)
                 }
             }
+        }
+        .sheet(item: $refreshTarget) { item in
+            RefreshLinkSheet(state: state, item: item)
+        }
+        .sheet(item: $checksumTarget) { item in
+            VerifyChecksumSheet(state: state, item: item)
         }
         .confirmationDialog("Delete selected downloads?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Remove from list") {
@@ -107,18 +113,37 @@ struct DownloadsPage: View {
         }
     }
 
-    // MARK: Toolbar
+    private func clipboardBanner(_ url: URL) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc.on.clipboard.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Palette.readable(Palette.accent, scheme: scheme))
+            Text("Link in clipboard:")
+                .font(.system(size: 11, weight: .semibold))
+            Text(url.host ?? url.absoluteString)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            Button("Download now") {
+                state.addDownload(url: url)
+                state.showToast("Added from clipboard")
+            }
+            .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Palette.accent.opacity(0.08))
+        .overlay(Rectangle().fill(Palette.accent.opacity(0.20)).frame(height: 1), alignment: .bottom)
+    }
 
     @ViewBuilder
     private var toolbar: some View {
         if selectionMode {
             HStack(spacing: 10) {
                 Button {
-                    if selected.count == items.count {
-                        selected.removeAll()
-                    } else {
-                        selected = Set(items.map(\.id))
-                    }
+                    selected = (selected.count == items.count) ? [] : Set(items.map(\.id))
                 } label: {
                     Image(systemName: selected.count == items.count && !items.isEmpty ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 14))
@@ -129,57 +154,64 @@ struct DownloadsPage: View {
                 Text("\(selected.count) selected")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
-
                 Spacer()
-
                 Button("Resume") { state.resumeDownloads(selected) }
                     .buttonStyle(GlassButtonStyle())
                     .disabled(selected.isEmpty)
-
                 Button("Pause") { state.pauseDownloads(selected) }
                     .buttonStyle(GlassButtonStyle())
                     .disabled(selected.isEmpty)
-
-                Button(role: .destructive) {
-                    confirmDelete = true
-                } label: {
+                Button(role: .destructive) { confirmDelete = true } label: {
                     Label("Delete", systemImage: "trash")
                 }
                 .buttonStyle(GlassButtonStyle(tint: Palette.rose))
                 .disabled(selected.isEmpty)
-
                 Button("Done") { finishSelection() }
                     .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
         } else {
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 SearchField(text: $search, placeholder: scope == .completed ? "Search history" : "Search downloads")
 
                 if scope == .active {
                     StatusFilterBar(selection: $filter, counts: filterCounts)
+                } else {
+                    Menu {
+                        Button("All Categories") { categoryFilter = nil }
+                        Divider()
+                        ForEach(DownloadCategory.allCases) { cat in
+                            Button(cat.rawValue) { categoryFilter = cat }
+                        }
+                    } label: {
+                        Label(categoryFilter?.rawValue ?? "Category", systemImage: "line.3.horizontal.decrease.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
                 }
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
+
+                if scope == .active {
+                    speedLimitMenu
+                }
 
                 Menu {
                     ForEach(DownloadSort.allCases) { option in
                         Button {
                             sort = option
                         } label: {
-                            if sort == option {
-                                Label(option.title, systemImage: "checkmark")
-                            } else {
-                                Text(option.title)
-                            }
+                            if sort == option { Label(option.title, systemImage: "checkmark") }
+                            else { Text(option.title) }
                         }
                     }
                 } label: {
-                    Label("Sort", systemImage: "arrow.up.arrow.down")
+                    Image(systemName: "arrow.up.arrow.down")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                .help("Sort downloads")
 
                 if !items.isEmpty {
                     Button {
@@ -187,60 +219,72 @@ struct DownloadsPage: View {
                             selectionMode = true
                             selected.removeAll()
                         }
-                    } label: {
-                        Image(systemName: "checkmark.circle")
-                    }
+                    } label: { Image(systemName: "checkmark.circle") }
                     .buttonStyle(IconActionStyle())
                     .help("Select multiple")
                 }
 
                 if scope == .active {
                     if state.pausedDownloadsCount > 0 || state.failedDownloadsCount > 0 {
-                        Button {
-                            state.resumeAllDownloads()
-                        } label: {
-                            Label("Resume all", systemImage: "play.fill")
-                        }
-                        .buttonStyle(GlassButtonStyle())
+                        Button { state.resumeAllDownloads() } label: { Image(systemName: "play.fill") }
+                            .buttonStyle(IconActionStyle(tint: Palette.mint))
+                            .help("Resume all (Cmd+Opt+R)")
                     }
                     if state.activeDownloadsCount > 0 {
-                        Button {
-                            state.pauseAllDownloads()
-                        } label: {
-                            Label("Pause all", systemImage: "pause.fill")
-                        }
-                        .buttonStyle(GlassButtonStyle())
+                        Button { state.pauseAllDownloads() } label: { Image(systemName: "pause.fill") }
+                            .buttonStyle(IconActionStyle(tint: Palette.amber))
+                            .help("Pause all (Cmd+Opt+P)")
                     }
-                } else {
-                    Button {
-                        state.openDefaultDownloadFolder()
-                    } label: {
-                        Image(systemName: "folder")
+                    Button(action: onBatchDownload) {
+                        Image(systemName: "list.bullet.rectangle")
                     }
                     .buttonStyle(IconActionStyle())
-                    .help("Open downloads folder")
-
+                    .help("Batch import links (Cmd+Shift+N)")
+                } else {
+                    Button { state.openDefaultDownloadFolder() } label: { Image(systemName: "folder") }
+                        .buttonStyle(IconActionStyle())
+                        .help("Open downloads folder")
                     if state.completedDownloadsCount > 0 {
-                        Button(role: .destructive) {
-                            confirmClear = true
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(IconActionStyle(tint: Palette.rose))
-                        .help("Clear history")
+                        Button(role: .destructive) { confirmClear = true } label: { Image(systemName: "trash") }
+                            .buttonStyle(IconActionStyle(tint: Palette.rose))
+                            .help("Clear history")
                     }
                 }
-
-                Button {
-                    onNewDownload()
-                } label: {
-                    Label("New", systemImage: "plus")
-                }
-                .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.vertical, 11)
         }
+    }
+
+    private var speedLimitMenu: some View {
+        let presets: [(String, Int64)] = [
+            ("Unlimited", 0),
+            ("500 KB/s", 500_000),
+            ("1 MB/s", 1_000_000),
+            ("2 MB/s", 2_000_000),
+            ("5 MB/s", 5_000_000),
+            ("10 MB/s", 10_000_000)
+        ]
+        let activeLabel = presets.first(where: { $0.1 == state.speedLimitBytesPerSec })?.0 ?? ByteFormat.rate(Double(state.speedLimitBytesPerSec))
+        return Menu {
+            ForEach(presets, id: \.1) { label, bytes in
+                Button {
+                    state.speedLimitBytesPerSec = bytes
+                } label: {
+                    if state.speedLimitBytesPerSec == bytes {
+                        Label(label, systemImage: "checkmark")
+                    } else {
+                        Text(label)
+                    }
+                }
+            }
+        } label: {
+            Label(state.speedLimitBytesPerSec == 0 ? "No Cap" : activeLabel, systemImage: "speedometer")
+                .font(.system(size: 10.5, weight: .semibold))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Global download speed limit")
     }
 
     @ViewBuilder
@@ -254,64 +298,53 @@ struct DownloadsPage: View {
                 Text("\(items.count) item\(items.count == 1 ? "" : "s")")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
-
-                if scope == .active, total > 0 {
-                    Text("·").foregroundStyle(.secondary.opacity(0.5))
-                    Text("\(ByteFormat.size(downloaded)) of \(ByteFormat.size(total))")
+                if total > 0 {
+                    Text("-").foregroundStyle(.secondary.opacity(0.4))
+                    Text(scope == .active ? "\(ByteFormat.size(downloaded)) of \(ByteFormat.size(total))" : ByteFormat.size(total))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
-
-                if scope == .completed, total > 0 {
-                    Text("·").foregroundStyle(.secondary.opacity(0.5))
-                    Text(ByteFormat.size(total))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                }
-
                 Spacer()
-
                 if totalSpeed > 0 {
                     HStack(spacing: 4) {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 9, weight: .bold))
+                        Image(systemName: "arrow.down").font(.system(size: 9, weight: .bold))
                         Text(ByteFormat.rate(totalSpeed))
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     }
-                    .foregroundStyle(Palette.accent)
+                    .foregroundStyle(Palette.readable(Palette.accent, scheme: scheme))
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 10)
+            .padding(.vertical, 8)
         }
     }
 
-    // MARK: Data
-
     private var filterCounts: [StatusFilter: Int] {
-        var counts: [StatusFilter: Int] = [:]
         let active = state.downloads.filter { $0.status != .completed }
-        counts[.all] = active.count
-        counts[.downloading] = state.activeDownloadsCount
-        counts[.paused] = state.pausedDownloadsCount
-        counts[.failed] = state.failedDownloadsCount
-        return counts
+        return [
+            .all: active.count,
+            .downloading: state.activeDownloadsCount,
+            .paused: state.pausedDownloadsCount,
+            .failed: state.failedDownloadsCount
+        ]
     }
 
     private var items: [DownloadItem] {
         var list = state.downloads
-
         switch scope {
         case .active:
             list = list.filter { $0.status != .completed }
             switch filter {
             case .all: break
-            case .downloading: list = list.filter { $0.status == .downloading || $0.status == .probing || $0.status == .queued }
+            case .downloading: list = list.filter { $0.status.isActive }
             case .paused: list = list.filter { $0.status == .paused }
             case .failed: list = list.filter { $0.status.isFailed }
             }
         case .completed:
             list = list.filter { $0.status == .completed }
+            if let categoryFilter {
+                list = list.filter { $0.category == categoryFilter }
+            }
         }
 
         let keyword = search.trimmingCharacters(in: .whitespaces)
@@ -331,6 +364,20 @@ struct DownloadsPage: View {
         return list
     }
 
+    private var clipboardURL: URL? {
+        guard let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: text),
+              let s = url.scheme?.lowercased(),
+              s == "http" || s == "https",
+              !state.downloads.contains(where: { $0.url == url }) else {
+            return nil
+        }
+        // Only suggest URLs that look like files/downloads to avoid nagging on random web links.
+        let ext = url.pathExtension.lowercased()
+        let downloadExts: Set<String> = ["zip", "dmg", "pkg", "iso", "tar", "gz", "7z", "rar", "mp4", "mkv", "mov", "pdf", "exe", "msi", "apk", "deb", "bin", "safetensors", "gguf"]
+        return downloadExts.contains(ext) ? url : nil
+    }
+
     private func finishSelection() {
         withAnimation(Motion.morph) {
             selectionMode = false
@@ -339,24 +386,26 @@ struct DownloadsPage: View {
     }
 }
 
-// MARK: - Download card
+// MARK: - Download Card
 
 struct DownloadCard: View {
+    @Environment(\.colorScheme) private var scheme
     @Bindable var state: AppState
     var item: DownloadItem
     var selectionMode: Bool = false
     var isSelected: Bool = false
     var onToggle: (() -> Void)? = nil
+    var onRefreshLink: (() -> Void)? = nil
+    var onVerifyChecksum: (() -> Void)? = nil
 
     @State private var hover = false
 
     var body: some View {
+        let chunks = item.snapshotChunks()
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 11) {
                 if selectionMode {
-                    Button {
-                        onToggle?()
-                    } label: {
+                    Button { onToggle?() } label: {
                         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                             .font(.system(size: 15))
                             .foregroundStyle(isSelected ? Palette.accent : Color.secondary)
@@ -367,15 +416,24 @@ struct DownloadCard: View {
                 FileGlyph(filename: item.filename)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 6) {
                         Text(item.filename)
                             .font(.system(size: 12.5, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.middle)
                         StatusPill(text: shortStatus, color: Palette.forStatus(item.status))
+                        if item.stolenSplits > 0 {
+                            StatusPill(text: "\(item.stolenSplits) split\(item.stolenSplits == 1 ? "" : "s")", color: Palette.cyan, showsDot: false)
+                        }
+                        if item.linkPolicy != .allLinks {
+                            StatusPill(text: item.linkPolicy.title, color: Palette.amber, showsDot: false)
+                        }
+                        if let match = item.checksumMatches {
+                            StatusPill(text: match ? "SHA OK" : "Hash Fail", color: match ? Palette.mint : Palette.rose, showsDot: false)
+                        }
                     }
 
-                    Text(metaLine)
+                    Text(metaLine(chunks: chunks))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -383,15 +441,10 @@ struct DownloadCard: View {
 
                 Spacer(minLength: 6)
 
-                HStack(spacing: 5) {
-                    primaryAction
-                }
-                .opacity(hover || selectionMode ? 1 : 0.55)
-                .animation(Motion.fade, value: hover)
+                HStack(spacing: 5) { primaryAction }
+                    .opacity(hover || selectionMode ? 1 : 0.7)
 
-                Menu {
-                    menuItems
-                } label: {
+                Menu { menuItems } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.secondary)
@@ -409,9 +462,8 @@ struct DownloadCard: View {
                     tint: Palette.forStatus(item.status),
                     animated: item.status == .downloading
                 )
-
-                if item.chunks.count > 1 {
-                    ChunkStrip(chunks: item.chunks)
+                if chunks.count > 1 {
+                    ChunkStrip(chunks: chunks)
                 }
             }
 
@@ -422,11 +474,11 @@ struct DownloadCard: View {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(isSelected ? 0.07 : (hover ? 0.045 : 0.028)))
+                .fill(isSelected ? Palette.accent.opacity(0.10) : Palette.cardFill(scheme))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(isSelected ? Palette.accent.opacity(0.5) : Color.white.opacity(0.07), lineWidth: 0.8)
+                .strokeBorder(isSelected ? Palette.accent.opacity(0.55) : Palette.cardBorder(scheme, opacity: hover ? 0.14 : 0.08), lineWidth: 0.8)
         )
         .contentShape(Rectangle())
         .onHover { hovering in
@@ -456,7 +508,7 @@ struct DownloadCard: View {
         }
     }
 
-    private var metaLine: String {
+    private func metaLine(chunks: [ChunkState]) -> String {
         var parts: [String] = []
         if item.totalBytes > 0 {
             parts.append("\(ByteFormat.size(item.downloadedBytes)) of \(ByteFormat.size(item.totalBytes))")
@@ -465,12 +517,19 @@ struct DownloadCard: View {
         }
         if item.speedBytesPerSec > 1024 {
             parts.append(ByteFormat.rate(item.speedBytesPerSec))
+        } else if item.status == .completed && item.averageSpeedBytesPerSec > 1024 {
+            parts.append("avg \(ByteFormat.rate(item.averageSpeedBytesPerSec))")
         }
         if let eta = item.etaSeconds, item.status == .downloading {
             parts.append("ETA \(ByteFormat.duration(eta))")
         }
-        if item.chunks.count > 1 {
-            parts.append("\(item.chunks.count) chunks")
+        if chunks.count > 1 && item.status != .completed {
+            let uniqueIfaces = Set(chunks.compactMap(\.assignedInterface))
+            if uniqueIfaces.count > 1 {
+                parts.append("\(uniqueIfaces.count) links · \(chunks.count) chunks")
+            } else {
+                parts.append("\(chunks.count) chunks")
+            }
         }
         if parts.isEmpty {
             parts.append(item.url.host ?? "Waiting")
@@ -482,29 +541,17 @@ struct DownloadCard: View {
     private var primaryAction: some View {
         switch item.status {
         case .downloading:
-            Button {
-                state.pauseDownload(item.id)
-            } label: {
-                Image(systemName: "pause.fill")
-            }
-            .buttonStyle(IconActionStyle())
-            .help("Pause")
+            Button { state.pauseDownload(item.id) } label: { Image(systemName: "pause.fill") }
+                .buttonStyle(IconActionStyle())
+                .help("Pause")
         case .paused, .failed:
-            Button {
-                state.resumeDownload(item.id)
-            } label: {
-                Image(systemName: "play.fill")
-            }
-            .buttonStyle(IconActionStyle(tint: Palette.mint))
-            .help("Resume")
+            Button { state.resumeDownload(item.id) } label: { Image(systemName: "play.fill") }
+                .buttonStyle(IconActionStyle(tint: Palette.mint))
+                .help("Resume")
         case .completed:
-            Button {
-                state.openDownloadedFile(item)
-            } label: {
-                Image(systemName: "arrow.up.forward.app")
-            }
-            .buttonStyle(IconActionStyle())
-            .help("Open")
+            Button { state.openDownloadedFile(item) } label: { Image(systemName: "arrow.up.forward.app") }
+                .buttonStyle(IconActionStyle())
+                .help("Open")
         case .queued, .probing:
             ProgressView().controlSize(.mini).scaleEffect(0.7)
         }
@@ -514,16 +561,18 @@ struct DownloadCard: View {
         HStack(spacing: 7) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 10))
-                .foregroundStyle(Palette.rose)
+                .foregroundStyle(Palette.readable(Palette.rose, scheme: scheme))
             Text(reason)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
             Spacer(minLength: 4)
-            Button("Retry") {
-                state.resumeDownload(item.id)
+            if item.isExpiredLinkError, let onRefreshLink {
+                Button("Refresh Link", action: onRefreshLink)
+                    .buttonStyle(GlassButtonStyle(tint: Palette.amber, isProminent: true))
             }
-            .buttonStyle(GlassButtonStyle(tint: Palette.rose))
+            Button("Retry") { state.resumeDownload(item.id) }
+                .buttonStyle(GlassButtonStyle(tint: Palette.rose))
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Palette.rose.opacity(0.08)))
@@ -535,15 +584,28 @@ struct DownloadCard: View {
             Button("Pause") { state.pauseDownload(item.id) }
         } else if item.status == .paused || item.status.isFailed {
             Button("Resume") { state.resumeDownload(item.id) }
+            if let onRefreshLink {
+                Button("Refresh Expired Link...") { onRefreshLink() }
+            }
         } else if item.status == .completed {
             Button("Open") { state.openDownloadedFile(item) }
+            if let onVerifyChecksum {
+                Button("Verify SHA-256 / MD5...") { onVerifyChecksum() }
+            } else {
+                Button("Copy SHA-256") { state.verifyChecksum(item.id) }
+            }
         }
 
         Button("Show in Finder") { state.revealInFinder(item) }
-
-        Button("Copy link") {
+        Button("Copy URL") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(item.url.absoluteString, forType: .string)
+        }
+        Button("Copy as curl") {
+            let cmd = "curl -L -C - -o \"\(item.filename)\" \"\(item.url.absoluteString)\""
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(cmd, forType: .string)
+            state.showToast("Copied curl command")
         }
 
         if item.status == .completed || item.status.isFailed {
@@ -551,19 +613,16 @@ struct DownloadCard: View {
         }
 
         Divider()
-
-        Button("Remove from list", role: .destructive) {
-            state.deleteDownload(item.id, removeFile: false)
-        }
-        Button("Delete file", role: .destructive) {
-            state.deleteDownload(item.id, removeFile: true)
-        }
+        Button("Remove from list", role: .destructive) { state.deleteDownload(item.id, removeFile: false) }
+        Button("Delete file", role: .destructive) { state.deleteDownload(item.id, removeFile: true) }
     }
 }
 
-// MARK: - Progress visuals
+// MARK: - Progress Visuals
 
 struct ProgressTrack: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var progress: Double
     var tint: Color
     var animated: Bool
@@ -573,13 +632,12 @@ struct ProgressTrack: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.07))
-
+                Capsule().fill(Palette.subtleTrack(scheme))
                 Capsule()
-                    .fill(LinearGradient(colors: [tint, tint.opacity(0.55)], startPoint: .leading, endPoint: .trailing))
+                    .fill(LinearGradient(colors: [tint, tint.opacity(0.62)], startPoint: .leading, endPoint: .trailing))
                     .frame(width: max(4, geo.size.width * min(1, max(0, progress))))
                     .overlay(alignment: .trailing) {
-                        if animated {
+                        if animated && !reduceMotion {
                             LinearGradient(
                                 colors: [.clear, Color.white.opacity(0.55), .clear],
                                 startPoint: .leading,
@@ -595,7 +653,7 @@ struct ProgressTrack: View {
         }
         .frame(height: 6)
         .onAppear {
-            guard animated else { return }
+            guard animated && !reduceMotion else { return }
             withAnimation(.linear(duration: 1.8).repeatForever(autoreverses: false)) {
                 shimmer = true
             }
@@ -604,20 +662,20 @@ struct ProgressTrack: View {
 }
 
 struct ChunkStrip: View {
+    @Environment(\.colorScheme) private var scheme
     var chunks: [ChunkState]
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(chunks) { chunk in
+            ForEach(chunks.prefix(32)) { chunk in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.06))
+                    Capsule().fill(Palette.subtleTrack(scheme))
                     Capsule()
                         .fill(color(for: chunk))
                         .scaleEffect(x: max(0.02, chunk.progress), y: 1, anchor: .leading)
-                        .animation(Motion.gentle, value: chunk.progress)
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 3)
+                .frame(height: 3.5)
                 .help("Chunk \(chunk.id + 1) · \(chunk.assignedInterface ?? "auto") · \(Int(chunk.progress * 100))%")
             }
         }
@@ -625,50 +683,50 @@ struct ChunkStrip: View {
 
     private func color(for chunk: ChunkState) -> Color {
         if chunk.isCompleted { return Palette.mint }
-        if let interface = chunk.assignedInterface, interface.hasPrefix("feth") { return Palette.amber }
+        if let iface = chunk.assignedInterface {
+            if iface.hasPrefix("feth") || iface == "en5" || iface == "en6" { return Palette.amber }
+        }
         return Palette.accent
     }
 }
 
-// MARK: - File glyph
-
 struct FileGlyph: View {
+    @Environment(\.colorScheme) private var scheme
     var filename: String
 
     var body: some View {
         let style = Self.style(for: filename)
         ZStack {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(style.color.opacity(0.15))
+                .fill(style.color.opacity(0.14))
                 .frame(width: 36, height: 36)
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(style.color.opacity(0.22), lineWidth: 0.7)
                 .frame(width: 36, height: 36)
             Image(systemName: style.icon)
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(style.color)
+                .foregroundStyle(Palette.readable(style.color, scheme: scheme))
         }
     }
 
     static func style(for filename: String) -> (icon: String, color: Color) {
-        let ext = (filename as NSString).pathExtension.lowercased()
-        switch ext {
-        case "zip", "tar", "gz", "7z", "rar", "bz2": return ("doc.zipper", Palette.amber)
-        case "dmg", "iso", "pkg": return ("opticaldiscdrive", Palette.violet)
-        case "mp4", "mov", "mkv", "avi", "webm": return ("film", Palette.violet)
-        case "mp3", "wav", "m4a", "flac", "aac": return ("waveform", Palette.rose)
-        case "png", "jpg", "jpeg", "webp", "gif", "heic": return ("photo", Palette.mint)
-        case "pdf", "epub", "doc", "docx": return ("doc.richtext", Palette.rose)
-        case "swift", "ts", "js", "py", "rs", "go", "json", "html": return ("curlybraces", Palette.cyan)
-        case "app", "exe": return ("shippingbox", Palette.accent)
-        default: return ("arrow.down.doc", Palette.accent)
+        switch DownloadCategory.classify(filename: filename) {
+        case .archives: return ("doc.zipper", Palette.amber)
+        case .installers: return ("opticaldiscdrive", Palette.violet)
+        case .videos: return ("film", Palette.violet)
+        case .audio: return ("waveform", Palette.rose)
+        case .images: return ("photo", Palette.mint)
+        case .documents: return ("doc.richtext", Palette.rose)
+        case .code: return ("curlybraces", Palette.cyan)
+        case .other: return ("arrow.down.doc", Palette.accent)
         }
     }
 }
 
-// MARK: - Toolbar pieces
+// MARK: - Toolbar Pieces
 
 private struct SearchField: View {
+    @Environment(\.colorScheme) private var scheme
     @Binding var text: String
     var placeholder: String
 
@@ -677,15 +735,11 @@ private struct SearchField: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.secondary)
-
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 11.5))
-
             if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
+                Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
@@ -695,13 +749,14 @@ private struct SearchField: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .frame(width: 180)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.05)))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.07), lineWidth: 0.7))
+        .frame(width: 170)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.cardFill(scheme)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.cardBorder(scheme, opacity: 0.08), lineWidth: 0.7))
     }
 }
 
 private struct StatusFilterBar: View {
+    @Environment(\.colorScheme) private var scheme
     @Binding var selection: StatusFilter
     var counts: [StatusFilter: Int]
 
@@ -718,8 +773,8 @@ private struct StatusFilterBar: View {
                         let count = counts[option] ?? 0
                         if count > 0, option != .all {
                             Text("\(count)")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(isSelected ? Color.white.opacity(0.8) : Color.secondary)
+                                .font(.system(size: 9.5, weight: .bold))
+                                .monospacedDigit()
                         }
                     }
                     .foregroundStyle(isSelected ? Color.primary : Color.secondary)
@@ -727,8 +782,8 @@ private struct StatusFilterBar: View {
                     .padding(.vertical, 4)
                     .background {
                         if isSelected {
-                            Capsule().fill(Color.white.opacity(0.10))
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6))
+                            Capsule().fill(scheme == .dark ? Color.white.opacity(0.11) : Color.white.opacity(0.9))
+                                .overlay(Capsule().strokeBorder(Palette.cardBorder(scheme, opacity: 0.12), lineWidth: 0.6))
                         }
                     }
                     .contentShape(Capsule())
@@ -737,88 +792,68 @@ private struct StatusFilterBar: View {
             }
         }
         .padding(2)
-        .background(Capsule().fill(Color.white.opacity(0.035)))
+        .background(Capsule().fill(Palette.cardFill(scheme)))
     }
 }
 
-// MARK: - Empty state
-
 private struct EmptyDownloads: View {
+    @Environment(\.colorScheme) private var scheme
     var scope: DownloadScope
     var onNewDownload: () -> Void
+    var onBatchDownload: () -> Void
 
     var body: some View {
         VStack(spacing: 14) {
             Spacer()
-
             ZStack {
                 Circle()
-                    .fill(Palette.accent.opacity(0.10))
-                    .frame(width: 74, height: 74)
+                    .fill(Palette.accent.opacity(0.12))
+                    .frame(width: 72, height: 72)
                 Image(systemName: scope == .completed ? "clock.arrow.circlepath" : "arrow.down.circle")
-                    .font(.system(size: 30, weight: .light))
-                    .foregroundStyle(Palette.accent.opacity(0.8))
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(Palette.readable(Palette.accent, scheme: scheme))
             }
-
             VStack(spacing: 5) {
                 Text(scope == .completed ? "No finished downloads yet" : "Nothing in the queue")
                     .font(.system(size: 14, weight: .semibold))
                 Text(scope == .completed
-                     ? "Completed transfers are kept here with their full history."
-                     : "Add a link, drop one into the window, or send it from your browser.")
+                     ? "Completed transfers are kept here with SHA-256 verification."
+                     : "Add a link, batch import a list, or send a download from your browser.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 330)
+                    .frame(maxWidth: 340)
             }
-
             HStack(spacing: 8) {
-                if scope == .active, let clipboard = clipboardURL {
-                    Button {
-                        Task { @MainActor in
-                            NotificationCenter.default.post(name: .openNewDownloadSheet, object: nil)
-                        }
-                    } label: {
-                        Label("Paste \(clipboard.host ?? "link")", systemImage: "doc.on.clipboard")
-                    }
-                    .buttonStyle(GlassButtonStyle(tint: Palette.accent))
+                if scope == .active {
+                    Button("Batch Import", action: onBatchDownload)
+                        .buttonStyle(GlassButtonStyle())
                 }
-
-                Button {
-                    onNewDownload()
-                } label: {
+                Button(action: onNewDownload) {
                     Label("New Download", systemImage: "plus")
                 }
                 .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
             }
-
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(20)
     }
-
-    private var clipboardURL: URL? {
-        guard let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let url = URL(string: text),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
-            return nil
-        }
-        return url
-    }
 }
 
-// MARK: - New download sheet
+// MARK: - Sheets
 
 struct NewDownloadSheet: View {
+    @Environment(\.colorScheme) private var scheme
     @Bindable var state: AppState
     @Binding var isPresented: Bool
 
     @State private var urlString = ""
     @State private var filename = ""
+    @State private var checksum = ""
     @State private var folder: URL
     @State private var concurrency: Int
+    @State private var linkPolicy: DownloadLinkPolicy = .allLinks
     @State private var errorText: String?
 
     init(state: AppState, isPresented: Binding<Bool>) {
@@ -832,10 +867,28 @@ struct NewDownloadSheet: View {
         ZStack {
             AuroraBackdrop(isActive: true)
             VStack(spacing: 0) {
-                header
-                Divider().overlay(Color.white.opacity(0.07))
+                HStack(spacing: 10) {
+                    ZStack {
+                        Circle().fill(Palette.accent.opacity(0.14)).frame(width: 30, height: 30)
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Palette.readable(Palette.accent, scheme: scheme))
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("New download").font(.system(size: 14, weight: .semibold))
+                        Text("Dynamic chunking with automatic work stealing")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { isPresented = false } label: { Image(systemName: "xmark") }
+                        .buttonStyle(IconActionStyle())
+                }
+                .padding(16)
 
-                VStack(alignment: .leading, spacing: 14) {
+                Divider().overlay(Palette.cardBorder(scheme, opacity: 0.08))
+
+                VStack(alignment: .leading, spacing: 12) {
                     field(title: "Link") {
                         TextField("https://example.com/file.zip", text: $urlString)
                             .textFieldStyle(.plain)
@@ -843,10 +896,29 @@ struct NewDownloadSheet: View {
                             .onSubmit(start)
                     }
 
-                    field(title: "Save as (optional)") {
-                        TextField("Detected from the server", text: $filename)
+                    HStack(spacing: 10) {
+                        field(title: "Save as (optional)") {
+                            TextField("Auto-detected", text: $filename)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12))
+                        }
+                        field(title: "Link policy") {
+                            Picker("", selection: $linkPolicy) {
+                                Text("All Links").tag(DownloadLinkPolicy.allLinks)
+                                Text("Unmetered Only").tag(DownloadLinkPolicy.unmeteredOnly)
+                                ForEach(state.linkRows) { row in
+                                    Text("Only \(row.name)").tag(DownloadLinkPolicy.pinned(row.name))
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                        }
+                    }
+
+                    field(title: "SHA-256 or MD5 checksum (optional)") {
+                        TextField("Paste expected hash to auto-verify", text: $checksum)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 12))
+                            .font(.system(size: 11.5, design: .monospaced))
                     }
 
                     field(title: "Folder") {
@@ -857,7 +929,7 @@ struct NewDownloadSheet: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer()
-                            Button("Choose…") { chooseFolder() }
+                            Button("Choose...") { chooseFolder() }
                                 .buttonStyle(GlassButtonStyle())
                         }
                     }
@@ -871,24 +943,17 @@ struct NewDownloadSheet: View {
                             .tint(Palette.accent)
                             Text("\(concurrency)")
                                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                .frame(width: 22, alignment: .trailing)
+                                .frame(width: 24, alignment: .trailing)
                         }
                     }
 
                     if let errorText {
-                        HStack(spacing: 7) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Palette.amber)
-                            Text(errorText).font(.system(size: 10.5)).foregroundStyle(.secondary)
-                        }
+                        Text(errorText).font(.system(size: 11)).foregroundStyle(Palette.readable(Palette.rose, scheme: scheme))
                     }
                 }
-                .padding(20)
+                .padding(18)
 
-                Spacer(minLength: 0)
-
-                Divider().overlay(Color.white.opacity(0.07))
+                Divider().overlay(Palette.cardBorder(scheme, opacity: 0.08))
 
                 HStack {
                     Button("Cancel") { isPresented = false }
@@ -900,57 +965,31 @@ struct NewDownloadSheet: View {
                         .keyboardShortcut(.defaultAction)
                         .disabled(urlString.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                .padding(16)
+                .padding(15)
             }
-            .frame(width: 470)
+            .frame(width: 500)
             .glassSurface(cornerRadius: 20)
             .padding(18)
         }
-        .frame(width: 510, height: 430)
+        .frame(width: 540, height: 500)
         .onAppear(perform: prefillFromClipboard)
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                Circle().fill(Palette.accent.opacity(0.14)).frame(width: 30, height: 30)
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Palette.accent)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text("New download").font(.system(size: 14, weight: .semibold))
-                Text("Split into chunks across your connections")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button {
-                isPresented = false
-            } label: {
-                Image(systemName: "xmark")
-            }
-            .buttonStyle(IconActionStyle())
-        }
-        .padding(16)
     }
 
     private func field<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).microLabel()
+            Text(title.uppercased()).microLabel()
             content()
                 .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(0.05)))
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.07), lineWidth: 0.7))
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Palette.cardFill(scheme)))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.cardBorder(scheme, opacity: 0.08), lineWidth: 0.7))
         }
     }
 
     private func prefillFromClipboard() {
         guard let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
               let url = URL(string: text),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else { return }
+              let s = url.scheme?.lowercased(), s == "http" || s == "https" else { return }
         urlString = text
     }
 
@@ -960,27 +999,164 @@ struct NewDownloadSheet: View {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Use This Folder"
-        if panel.runModal() == .OK, let selected = panel.url {
-            folder = selected
-        }
+        if panel.runModal() == .OK, let selected = panel.url { folder = selected }
     }
 
     private func start() {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
+              let s = url.scheme?.lowercased(), s == "http" || s == "https" else {
             errorText = "Enter a valid http or https link."
             return
         }
-
         let name = filename.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hash = checksum.trimmingCharacters(in: .whitespacesAndNewlines)
         state.downloadManager.addDownload(
             url: url,
             destinationFolder: folder,
             customFilename: name.isEmpty ? nil : name,
+            expectedChecksum: hash.isEmpty ? nil : hash,
+            linkPolicy: linkPolicy,
             concurrency: concurrency
         )
         isPresented = false
+    }
+}
+
+struct BatchDownloadSheet: View {
+    @Environment(\.colorScheme) private var scheme
+    @Bindable var state: AppState
+    @Binding var isPresented: Bool
+    @State private var rawText = ""
+    @State private var linkPolicy: DownloadLinkPolicy = .allLinks
+
+    private var parsedURLs: [URL] {
+        rawText
+            .components(separatedBy: .newlines)
+            .compactMap { line in
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let url = URL(string: trimmed),
+                      let s = url.scheme?.lowercased(), s == "http" || s == "https" else { return nil }
+                return url
+            }
+    }
+
+    var body: some View {
+        ZStack {
+            AuroraBackdrop(isActive: true)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Batch import links").font(.system(size: 14.5, weight: .semibold))
+                        Text("Paste one http or https URL per line").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { isPresented = false } label: { Image(systemName: "xmark") }
+                        .buttonStyle(IconActionStyle())
+                }
+
+                TextEditor(text: $rawText)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .frame(height: 190)
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.cardFill(scheme)))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.cardBorder(scheme, opacity: 0.09), lineWidth: 0.7))
+
+                HStack {
+                    Picker("Policy", selection: $linkPolicy) {
+                        Text("All Links").tag(DownloadLinkPolicy.allLinks)
+                        Text("Unmetered Only").tag(DownloadLinkPolicy.unmeteredOnly)
+                    }
+                    .frame(width: 200)
+                    Spacer()
+                    Text("\(parsedURLs.count) valid link\(parsedURLs.count == 1 ? "" : "s")")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack {
+                    Button("Cancel") { isPresented = false }
+                        .buttonStyle(GlassButtonStyle())
+                    Spacer()
+                    Button("Queue \(parsedURLs.count) Download\(parsedURLs.count == 1 ? "" : "s")") {
+                        state.addBatchDownloads(urls: parsedURLs, linkPolicy: linkPolicy)
+                        isPresented = false
+                    }
+                    .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
+                    .disabled(parsedURLs.isEmpty)
+                }
+            }
+            .padding(20)
+            .frame(width: 500)
+            .glassSurface(cornerRadius: 20)
+            .padding(18)
+        }
+        .frame(width: 540, height: 370)
+    }
+}
+
+struct RefreshLinkSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var state: AppState
+    var item: DownloadItem
+    @State private var freshURL = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Refresh expired link").font(.system(size: 15, weight: .semibold))
+            Text("Paste a new download URL for \(item.filename). Netwich keeps your \(ByteFormat.size(item.downloadedBytes)) of saved progress.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            TextField("https://...", text: $freshURL)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Button("Cancel") { dismiss() }.buttonStyle(GlassButtonStyle())
+                Spacer()
+                Button("Update & Resume") {
+                    if let url = URL(string: freshURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+                       let s = url.scheme?.lowercased(), s == "http" || s == "https" {
+                        state.refreshExpiredLink(item.id, newURL: url)
+                        dismiss()
+                    }
+                }
+                .buttonStyle(GlassButtonStyle(tint: Palette.mint, isProminent: true))
+                .disabled(URL(string: freshURL.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+}
+
+struct VerifyChecksumSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var state: AppState
+    var item: DownloadItem
+    @State private var expected = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Verify file integrity").font(.system(size: 15, weight: .semibold))
+            Text("Enter a SHA-256 (64 hex chars) or MD5 (32 hex chars) hash, or leave blank to compute and copy SHA-256.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            TextField("Expected hash (optional)", text: $expected)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11.5, design: .monospaced))
+            HStack {
+                Button("Cancel") { dismiss() }.buttonStyle(GlassButtonStyle())
+                Spacer()
+                Button("Verify") {
+                    let trimmed = expected.trimmingCharacters(in: .whitespacesAndNewlines)
+                    state.verifyChecksum(item.id, expected: trimmed.isEmpty ? nil : trimmed)
+                    dismiss()
+                }
+                .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onAppear { expected = item.expectedChecksum ?? "" }
     }
 }

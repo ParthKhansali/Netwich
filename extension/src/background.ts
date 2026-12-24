@@ -260,10 +260,10 @@ async function captureDownload(item: any): Promise<boolean> {
   const confirmed = await confirmDownloadHandoff(handoff);
 
   await closeEmptyTab([item.url, item.finalUrl]);
-  await updateBadge(confirmed ? 'ok' : undefined);
+  await updateBadge(confirmed.ok ? 'ok' : undefined);
 
-  if (confirmed) {
-    const downloadId = (typeof handoff === 'object' && (handoff as any).id) || `dl-${Date.now()}`;
+  if (confirmed.ok) {
+    const downloadId = confirmed.id || `dl-${Date.now()}`;
     activeHudDownloadId = downloadId;
 
     showNotification(`start-${Date.now()}`, {
@@ -323,9 +323,9 @@ async function handleContextMenuClick(info: any, tab: any) {
 
   if (typeof handoff !== 'string') {
     const confirmed = await confirmDownloadHandoff(handoff);
-    await updateBadge(confirmed ? 'ok' : undefined);
-    if (confirmed) {
-      const downloadId = (typeof handoff === 'object' && (handoff as any).id) || `dl-${Date.now()}`;
+    await updateBadge(confirmed.ok ? 'ok' : undefined);
+    if (confirmed.ok) {
+      const downloadId = confirmed.id || `dl-${Date.now()}`;
       activeHudDownloadId = downloadId;
 
       showNotification(`start-${Date.now()}`, {

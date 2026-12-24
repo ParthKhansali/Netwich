@@ -1,57 +1,33 @@
 # Changelog
 
-All notable changes are documented here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project uses
-[semantic versioning](https://semver.org/).
+## 0.2.0
 
-## [0.1.0] — 2026-11-07
+### Core Networking & Reliability
+- Unified SOCKS5 + HTTP CONNECT + plain HTTP proxy on `127.0.0.1:1080`.
+- Keep local proxy running while system proxy is off so multi-link downloads work without administrator prompts.
+- Added 4 operating modes: Smart Stack, Failover, Sticky (10-minute eTLD+1 affinity including `.co.in`), and Data Saver.
+- Added custom domain routing rules with one-click presets for Indian banking/UPI, video calls, OS update pausing, and LAN/local direct bypass.
+- Added TTL-aware DNS cache with optional RFC 8484 DNS-over-HTTPS (Cloudflare `1.1.1.1`, Google `8.8.8.8`, Quad9 `9.9.9.9`).
+- Added background TCP health and RTT prober (`LinkProber`) bound via `IP_BOUND_IF`.
+- Added per-link daily RX/TX tracker (`DataUsageTracker`) with 7-day history, metered flags, 80% warnings, and 100% cap enforcement.
+- Added `NetworkDiagnostics` inspecting gateway, scoped routes, public IP, RTT, jitter, packet loss, captive portals, and DNS latency.
+- Snapshotted and restored proxy bypass domains (and optional HTTP/HTTPS web proxy settings) in `SystemProxyManager`.
+- Fixed flow counter imbalance on pinned requests, accept-loop race condition, per-packet lock contention, live total byte reporting, and GCD thread starvation under long-lived tunnels.
 
-First public release.
+### Download Engine
+- Added IDM-style dynamic work stealing (`stealHalfOfLargestRemainingChunk`) so fast links split and finish lagging chunks.
+- Fixed real `URLSessionDataTask` cancellation on pause, cancel, and quit.
+- Added per-chunk link failover so a single link drop no longer resets the full download.
+- Added global token-bucket speed limiter, max concurrent downloads queue, auto-categorized subfolders, batch URL import, collision-safe renaming, RFC 5987 `filename*` parsing, expired-link refresh without losing progress, and SHA-256 / MD5 verification.
+- Fixed test isolation by adding optional `historyFileURL` to `DownloadManager`.
 
-### Added
+### UI, Extension & Cross-Platform
+- Added adaptive Dark and Light mode across the entire macOS SwiftUI app, respecting Reduce Motion and Reduce Transparency.
+- Added `Connections` page (Live Flows, Routing Rules & Presets, USB Tethering), `Diagnostics` page, and tabbed `Settings` (`General`, `Network & DNS`, `Downloads`, `Data Caps`, `Setup`, `About`).
+- Upgraded `MenuBarExtra` with mode switcher, RTT per adapter, and quick proxy copy command.
+- Fixed `Zero KB` display, missing `Sockets` SF Symbol, locale comma formatting on loopback ports, redundant `+ New` button, and extension reveal folder mismatch.
+- Removed hardcoded `"1.8x Speed"` and `"+80% Throughput"` strings from the browser extension; fixed `/confirm` download ID handoff and added `POST /mode`.
+- Added `netwich-core`: zero-dependency Rust multi-interface SOCKS5/HTTP proxy for Windows (`IP_UNICAST_IF`), macOS (`IP_BOUND_IF`), and Linux (`SO_BINDTODEVICE`), plus `windows-proxy.ps1` helper and CI matrix.
 
-- Multi-link aggregation over a local SOCKS5 proxy, with weighted
-  least-connections scheduling and `IP_BOUND_IF` interface pinning.
-- Parallel, resumable download engine with ranged chunks, progress metadata,
-  free-space checks and verification before a file is marked complete.
-- Browser bridge for the Chromium and Firefox extensions, including a floating
-  download HUD and `netwich://` handoff.
-- Five-step onboarding that probes real permission state and deep-links to the
-  matching System Settings panes.
-- DMG installer with an Applications shortcut, plus separate per-browser
-  extension archives and an `INSTALL.txt`.
-- `netwich://tab/<name>` deep links for switching tabs from automation or other apps.
-- Menu bar extra with live throughput and one-click aggregation toggle.
-- `mergecli` for inspecting links, the scheduler, the system proxy and downloads.
-
-### Changed
-
-- Complete interface rewrite: shared glass surface language, mesh-gradient
-  backdrop, custom window chrome, sidebar selection animation and staggered
-  content entrances.
-- Real link health and per-adapter share replace the previous always-green badges.
-- System proxy configuration is snapshotted before any change and restored
-  exactly on quit or after a crash.
-- Elevated changes are batched into a single administrator prompt.
-
-### Fixed
-
-- Downloads that transferred fewer bytes than requested were reported as completed.
-- Range probing could buffer an entire file into memory.
-- Filenames from servers or pages could escape the download folder (path traversal).
-- The bridge reflected any `Origin` and granted wildcard CORS, letting any website
-  read the download list and cancel transfers.
-- Idle proxy connections were closed after 15 seconds, breaking SSH, WebSockets
-  and paused transfers.
-- Throughput was double-counted when the parallel engine ran through the proxy.
-- The benchmark fabricated a 250 KB/s floor and silently enabled the system proxy.
-- `IP_BOUND_IF` failures were ignored, so aggregation could silently use one link.
-
-### Performance
-
-- Telemetry timer now carries a tolerance and runs in the common run-loop mode,
-  halving idle CPU in measurement (0.7–0.8% → 0.3–0.4%).
-- Link rows are only published when their values actually change, avoiding a
-  redundant view invalidation every second.
-- Per-flow relay buffers reduced from 64 KiB to 32 KiB per direction.
-- Extension bundles are minified; screenshots and demo assets are size-optimised.
+## 0.1.0
+- Initial Netwich release with SwiftUI interface, SOCKS5 `IP_BOUND_IF` proxy, parallel chunked downloader, browser extension bridge, and DMG packaging.

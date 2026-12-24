@@ -130,7 +130,7 @@ function renderActiveDownloads(items: BridgeDownloadItem[]) {
           ${
             !isPaused && item.speedBytesPerSec > 0
               ? `<div style="display:flex;align-items:center;gap:4px;font-size:10.5px;color:#30D158;font-weight:600;margin:3px 0 1px 0;">
-                  <span>⚡ Multi-Link Accelerated · 1.8x Speed</span>
+                  <span>${item.chunkCount && item.chunkCount > 1 ? `${item.chunkCount} parallel chunks active` : 'Streaming via Netwich'}</span>
                 </div>`
               : ''
           }

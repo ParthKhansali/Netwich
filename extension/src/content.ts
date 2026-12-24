@@ -563,11 +563,11 @@ interface HUDDownload {
         accelStrip.style.display = 'flex';
         const links = download.linksCount || 1;
         if (links >= 2) {
-          if (accelLabel) accelLabel.textContent = `⚡ Multi-Link (${links} Adapters · 1.8x Speed)`;
-          if (accelDetail) accelDetail.textContent = '+80% Throughput';
+          if (accelLabel) accelLabel.textContent = `Multi-Link (${links} active adapters)`;
+          if (accelDetail) accelDetail.textContent = 'Dynamic chunking';
         } else {
-          if (accelLabel) accelLabel.textContent = '⚡ Turbo Multi-Stream';
-          if (accelDetail) accelDetail.textContent = '8 Parallel Chunks';
+          if (accelLabel) accelLabel.textContent = 'Parallel Multi-Stream';
+          if (accelDetail) accelDetail.textContent = 'Single active link';
         }
       }
     }

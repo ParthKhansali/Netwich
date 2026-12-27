@@ -93,16 +93,15 @@ interface HUDDownload {
         .hud-card {
           width: 304px;
           border-radius: 16px;
-          background: rgba(20, 20, 26, 0.84);
-          backdrop-filter: blur(28px) saturate(190%);
-          -webkit-backdrop-filter: blur(28px) saturate(190%);
-          border: 1px solid rgba(255, 255, 255, 0.14);
-          box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55),
-                      0 1px 2px rgba(255, 255, 255, 0.18) inset;
-          color: #f2f2f7;
+          background: rgba(10, 11, 14, 0.94);
+          backdrop-filter: blur(22px);
+          -webkit-backdrop-filter: blur(22px);
+          border: 1px solid rgba(255, 255, 255, 0.10);
+          box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
+          color: #ffffff;
           overflow: hidden;
-          transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease, filter 0.25s ease;
-          transform: translateY(-16px) scale(0.97);
+          transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+          transform: translateY(-14px) scale(0.97);
           opacity: 0;
           display: block;
         }
@@ -122,21 +121,21 @@ interface HUDDownload {
           align-items: center;
           gap: 8px;
           padding: 7px 12px;
-          border-radius: 20px;
-          background: rgba(20, 20, 26, 0.88);
-          backdrop-filter: blur(24px) saturate(190%);
-          -webkit-backdrop-filter: blur(24px) saturate(190%);
-          border: 1px solid rgba(255, 255, 255, 0.16);
-          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+          border-radius: 999px;
+          background: rgba(10, 11, 14, 0.94);
+          backdrop-filter: blur(20px);
+          -webkit-backdrop-filter: blur(20px);
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
           cursor: pointer;
           color: #ffffff;
           font-size: 11.5px;
-          font-weight: 500;
+          font-weight: 600;
           transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s;
         }
 
         .hud-mini-pill:hover {
-          background: rgba(30, 30, 38, 0.95);
+          background: rgba(24, 25, 30, 0.96);
           transform: scale(1.03);
         }
 
@@ -145,7 +144,7 @@ interface HUDDownload {
         }
 
         .pill-speed {
-          color: #0A84FF;
+          color: #38d69e;
           font-weight: 600;
         }
 
@@ -164,22 +163,15 @@ interface HUDDownload {
           gap: 6px;
           font-size: 11.5px;
           font-weight: 600;
-          color: #a1a1a6;
+          color: rgba(255, 255, 255, 0.72);
         }
 
         .hud-dot {
-          width: 7px;
-          height: 7px;
+          width: 6px;
+          height: 6px;
           border-radius: 50%;
-          background: #30D158;
-          box-shadow: 0 0 6px #30D158;
-          animation: pulse 2s infinite ease-in-out;
-        }
-
-        @keyframes pulse {
-          0% { transform: scale(0.95); opacity: 0.8; }
-          50% { transform: scale(1.15); opacity: 1; box-shadow: 0 0 10px #30D158; }
-          100% { transform: scale(0.95); opacity: 0.8; }
+          background: #38d69e;
+          box-shadow: 0 0 6px rgba(56, 214, 158, 0.5);
         }
 
         .hud-controls {
@@ -218,12 +210,12 @@ interface HUDDownload {
           width: 38px;
           height: 38px;
           border-radius: 10px;
-          background: linear-gradient(135deg, rgba(10, 132, 255, 0.2), rgba(94, 92, 230, 0.15));
-          border: 1px solid rgba(10, 132, 255, 0.25);
+          background: rgba(255, 255, 255, 0.08);
+          border: 1px solid rgba(255, 255, 255, 0.12);
           display: flex;
           align-items: center;
           justify-content: center;
-          font-size: 19px;
+          font-size: 18px;
           flex-shrink: 0;
         }
 
@@ -249,11 +241,11 @@ interface HUDDownload {
           align-items: center;
           gap: 6px;
           font-size: 11px;
-          color: #8e8e93;
+          color: rgba(255, 255, 255, 0.58);
         }
 
         .hud-speed {
-          color: #0A84FF;
+          color: #38d69e;
           font-weight: 600;
           font-feature-settings: "tnum";
         }
@@ -261,37 +253,36 @@ interface HUDDownload {
         .hud-progress-wrap {
           margin-top: 5px;
           position: relative;
-          height: 5px;
-          background: rgba(255, 255, 255, 0.1);
-          border-radius: 2.5px;
+          height: 4px;
+          background: rgba(255, 255, 255, 0.14);
+          border-radius: 999px;
           overflow: hidden;
         }
 
         .hud-progress-bar {
           height: 100%;
           width: 0%;
-          background: linear-gradient(90deg, #0A84FF, #5E5CE6, #30D158);
-          border-radius: 2.5px;
+          background: #ffffff;
+          border-radius: 999px;
           transition: width 0.25s ease;
         }
 
         .hud-progress-bar.completed {
-          background: #30D158;
-          box-shadow: 0 0 8px rgba(48, 209, 88, 0.5);
+          background: #38d69e;
         }
 
         /* Acceleration Badge Strip */
         .hud-accel-strip {
           margin: 0 12px 6px 12px;
           padding: 4px 8px;
-          border-radius: 6px;
-          background: rgba(10, 132, 255, 0.1);
-          border: 1px solid rgba(10, 132, 255, 0.2);
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.06);
+          border: 1px solid rgba(255, 255, 255, 0.10);
           display: flex;
           align-items: center;
           justify-content: space-between;
           font-size: 10px;
-          color: #0A84FF;
+          color: rgba(255, 255, 255, 0.78);
           font-weight: 600;
         }
 
@@ -305,7 +296,7 @@ interface HUDDownload {
 
         .hud-percent {
           font-weight: 600;
-          color: #e5e5ea;
+          color: #ffffff;
           font-feature-settings: "tnum";
         }
 
@@ -315,20 +306,20 @@ interface HUDDownload {
         }
 
         .hud-btn {
-          background: #0A84FF;
-          border: 1px solid #0A84FF;
-          color: #ffffff;
+          background: #f4f4f6;
+          border: 1px solid #f4f4f6;
+          color: #000000;
           font-size: 11px;
-          font-weight: 500;
-          padding: 4px 10px;
-          border-radius: 6px;
+          font-weight: 600;
+          padding: 4px 11px;
+          border-radius: 999px;
           cursor: pointer;
           transition: background 0.15s ease;
         }
 
         .hud-btn:hover {
-          background: #0077ED;
-          border-color: #0077ED;
+          background: #ffffff;
+          border-color: #ffffff;
         }
       </style>
 

@@ -35,7 +35,8 @@ When broadband slows down, stalls, or drops out, you already have a second pipe 
 * **Cached DNS & DNS-over-HTTPS (DoH)**: Built-in TTL DNS cache with optional Cloudflare (`1.1.1.1`), Google (`8.8.8.8`), or Quad9 (`9.9.9.9`) DoH to work around slow or filtered ISP resolvers.
 * **Diagnostics & Live Flow Inspector**: Measure per-adapter RTT, jitter, packet loss, public IP, gateway, captive portals, and DNS health, plus watch live SOCKS5 and HTTP flows in real time.
 * **Full Download Manager**: Batch link import, global speed limit, max concurrent queue, auto-categorized subfolders, refresh expired signed links (403/410) without losing progress, SHA-256 / MD5 verification, and Chrome/Brave/Edge/Arc/Firefox extensions.
-* **Lightweight & Cross-Platform**: Native SwiftUI macOS app (~18 MB with embedded extensions and dark + light themes), plus **`netwich-core`**, a 445 KB zero-dependency Rust binary for **Windows, macOS, and Linux**.
+* **Zero-Polling USB Auto-Tether**: Plug in an Android phone over USB and Netwich wakes on kernel IOKit attach events (`IOUSBHostDevice`, 0 timers and 0 polling when unplugged), starts `tetherkit-cli` via one-time passwordless `sudo`, grabs DHCP, and sets the Darwin `-ifscope feth0` route so Wi-Fi and mobile data stack automatically. iPhone USB works natively via macOS with no driver. On Windows/Linux, `netwich-core` watches for newly attached adapters automatically.
+* **Lightweight & Cross-Platform**: Native SwiftUI + Metal macOS app (~14 MB Release build with OLED obsidian UI, frosted Liquid Glass pills, embedded extensions, and ~0.4% hidden CPU), plus **`netwich-core`**, a zero-dependency Rust binary for **Windows, macOS, and Linux**.
 
 <p align="center">
   <img src="docs/screenshots/netwich-dashboard.jpg" alt="Netwich native macOS dashboard" width="100%">
@@ -110,7 +111,15 @@ See [`netwich-core/README.md`](netwich-core/README.md) for full details.
 
 ### Browser Extension (macOS & Windows)
 
-Unzip `Netwich-Extension-Chromium-<version>.zip` (Chrome, Brave, Edge, Arc) or `Netwich-Extension-Firefox-<version>.zip` from the release page, enable Developer mode, and load unpacked. The extension talks only to `127.0.0.1:19288-19290`, and Netwich rejects regular web origins with HTTP 403.
+Optional if you only use system-wide routing or paste URLs, recommended if you want browser downloads captured automatically.
+
+Inside Netwich > **Browser**, Netwich detects installed Chromium and Firefox browsers automatically (Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Opera, Firefox, Zen). Click **Add to `<Browser>`** to copy the exact unpacked folder path, reveal it in Finder, open the browser, and follow the 3-step popup (modern browsers require one manual confirmation click for unsigned local extensions). The extension talks only to `127.0.0.1:19288-19290`, and Netwich rejects regular web origins with HTTP 403.
+
+### USB Tethering
+
+* **iPhone USB**: Native on macOS (`en5`/`en6`). Turn on Personal Hotspot and trust your Mac.
+* **Android USB (macOS)**: Uses [TetherKit](https://github.com/XiaoMiku01/TetherKit) (`tetherkit-cli`) automatically when installed. With the one-time `sudoers` rule shown inside **Connections > USB Tethering**, Netwich uses kernel IOKit USB attach/detach events (zero polling) to connect `feth0` and add a scoped route automatically whenever you plug in your phone. Note: stock `tetherkit-cli 0.1.5` has an upstream `std::this_thread::yield()` idle busy-spin in `src/core/bridge.cc` that pins one core; using adaptive backoff drops idle CPU from ~97% to ~0.4%.
+* **Windows**: Android and iPhone USB tethering expose native RNDIS/NCM adapters. `netwich-core` refreshes adapters automatically so newly plugged phones join without restarting the proxy.
 
 ### Terminal Proxy Shortcut
 
@@ -133,10 +142,10 @@ export ALL_PROXY=socks5h://127.0.0.1:1080 HTTP_PROXY=http://127.0.0.1:1080 HTTPS
 ## Building from Source
 
 ```bash
-# Run Swift tests (46 unit tests)
+# Run Swift tests (52 unit tests)
 swift test
 
-# Build Netwich.app + re-bundle extensions
+# Build Release Netwich.app + re-bundle extensions + install single /Applications/Netwich.app
 ./Scripts/build.sh
 
 # Build DMG + extension ZIPs
@@ -151,7 +160,8 @@ cd netwich-core && cargo test && cargo build --release
 * [Netwich engineering audit](docs/ANALYSIS.md)
 * [Socket binding & architecture notes](docs/DESIGN.md)
 * [Test plan](docs/TESTING.md)
-* [Building a Multi-Network Bandwidth Aggregator in Swift](https://parthkhansali.tech/notes/building-multi-network-bandwidth-aggregator-swift-ip-bound-if/)
+* [How Netwich bonds Wi-Fi, Ethernet, and USB tethering on macOS](https://www.parthkhansali.tech/notes/bond-wifi-ethernet-usb-tethering-macos-ip-bound-if/)
+* [Four bugs I found while building Netwich](https://www.parthkhansali.tech/notes/netwich-socket-pitfalls/)
 
 ## License
 

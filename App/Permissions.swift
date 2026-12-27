@@ -161,6 +161,36 @@ public final class PermissionCenter {
         return candidates.compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
+    public static func detectInstalledBrowsers() -> [DetectedBrowser] {
+        let catalog: [(id: String, name: String, appName: String, family: String, url: String)] = [
+            ("chrome", "Google Chrome", "Google Chrome.app", "chromium", "chrome://extensions"),
+            ("brave", "Brave Browser", "Brave Browser.app", "chromium", "brave://extensions"),
+            ("edge", "Microsoft Edge", "Microsoft Edge.app", "chromium", "edge://extensions"),
+            ("arc", "Arc", "Arc.app", "chromium", "arc://extensions"),
+            ("vivaldi", "Vivaldi", "Vivaldi.app", "chromium", "vivaldi://extensions"),
+            ("chromium", "Chromium", "Chromium.app", "chromium", "chrome://extensions"),
+            ("opera", "Opera", "Opera.app", "chromium", "opera://extensions"),
+            ("firefox", "Firefox", "Firefox.app", "firefox", "about:debugging#/runtime/this-firefox"),
+            ("zen", "Zen", "Zen.app", "firefox", "about:debugging#/runtime/this-firefox")
+        ]
+        let roots = [URL(fileURLWithPath: "/Applications"), FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+        var found: [DetectedBrowser] = []
+        for entry in catalog {
+            for root in roots {
+                let candidate = root.appendingPathComponent(entry.appName)
+                if FileManager.default.fileExists(atPath: candidate.path) {
+                    found.append(DetectedBrowser(id: entry.id, name: entry.name, appURL: candidate, family: entry.family, extensionsURLString: entry.url))
+                    break
+                }
+            }
+        }
+        return found
+    }
+
+    public static func hasSafariInstalled() -> Bool {
+        FileManager.default.fileExists(atPath: "/Applications/Safari.app")
+    }
+
     public func revealExtensions(browser: String = "chromium") {
         if let url = Self.extensionFolderURL(for: browser) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -197,6 +227,22 @@ public final class PermissionCenter {
 
     static func bundledExtensionsExist() -> Bool {
         extensionFolderURL(for: "chromium") != nil || extensionFolderURL(for: "firefox") != nil
+    }
+}
+
+public struct DetectedBrowser: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let appURL: URL
+    public let family: String // "chromium" or "firefox"
+    public let extensionsURLString: String
+
+    public init(id: String, name: String, appURL: URL, family: String, extensionsURLString: String) {
+        self.id = id
+        self.name = name
+        self.appURL = appURL
+        self.family = family
+        self.extensionsURLString = extensionsURLString
     }
 }
 

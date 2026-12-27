@@ -42,6 +42,14 @@ public final class LinkInventory: @unchecked Sendable {
         monitor.cancel()
     }
 
+    /// Re-scans interfaces against the latest system path (used right after USB tether DHCP).
+    public func refresh() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.apply(self.monitor.currentPath)
+        }
+    }
+
     public var current: [LinkCandidate] {
         lock.lock()
         defer { lock.unlock() }

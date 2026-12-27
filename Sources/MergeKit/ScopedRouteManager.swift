@@ -13,6 +13,7 @@ public final class ScopedRouteManager: @unchecked Sendable {
 
     private let lock = NSLock()
     private var addedRoutes: [String: String] = [:] // [interface: gateway]
+    private var sudoAddedInterfaces: Set<String> = []
     private let routeQueue = DispatchQueue(label: "dev.parth.merge.routes", qos: .utility)
     private let stateFileURL: URL
 
@@ -137,6 +138,40 @@ public final class ScopedRouteManager: @unchecked Sendable {
         sync(interfaces: interfacesProvider())
     }
 
+    /// Adds a Darwin `-ifscope <interface>` default route when missing.
+    /// Safe for unprivileged GUI launches: only invokes `sudo -n /sbin/route` when the
+    /// caller already verified passwordless sudo (`allowPasswordlessSudo == true`).
+    @discardableResult
+    public func ensureScopedRoute(for interface: String, gateway: String, allowPasswordlessSudo: Bool = false) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if hasScopedRoute(for: interface) { return true }
+        guard isValidIPv4(gateway) else { return false }
+
+        if geteuid() == 0 {
+            let ok = addScopedRoute(interface: interface, gateway: gateway)
+            if ok {
+                addedRoutes[interface] = gateway
+                saveState()
+            }
+            return ok
+        }
+
+        guard allowPasswordlessSudo else { return false }
+        let result = ProcessRunner.run(
+            "/usr/bin/sudo",
+            ["-n", "/sbin/route", "-q", "-n", "add", "-inet", "default", gateway, "-ifscope", interface],
+            timeout: 5
+        )
+        let ready = result.succeeded || hasScopedRoute(for: interface)
+        if ready {
+            addedRoutes[interface] = gateway
+            sudoAddedInterfaces.insert(interface)
+            saveState()
+        }
+        return ready
+    }
+
     /// Stops route management and removes all managed routes.
     public func stop() {
         routeQueue.async { [weak self] in
@@ -146,6 +181,7 @@ public final class ScopedRouteManager: @unchecked Sendable {
                 self.removeScopedRoute(interface: iface, gateway: gw)
             }
             self.addedRoutes.removeAll()
+            self.sudoAddedInterfaces.removeAll()
             self.saveState()
             self.lock.unlock()
         }
@@ -173,10 +209,17 @@ public final class ScopedRouteManager: @unchecked Sendable {
     /// Removes a scoped default route.
     @discardableResult
     private func removeScopedRoute(interface: String, gateway: String) -> Bool {
-        guard geteuid() == 0 else { return false }
+        if geteuid() == 0 {
+            return ProcessRunner.run(
+                "/sbin/route",
+                ["-q", "-n", "delete", "-inet", "default", gateway, "-ifscope", interface],
+                timeout: 5
+            ).succeeded
+        }
+        guard sudoAddedInterfaces.contains(interface) else { return false }
         return ProcessRunner.run(
-            "/sbin/route",
-            ["-q", "-n", "delete", "-inet", "default", gateway, "-ifscope", interface],
+            "/usr/bin/sudo",
+            ["-n", "/sbin/route", "-q", "-n", "delete", "-inet", "default", gateway, "-ifscope", interface],
             timeout: 5
         ).succeeded
     }

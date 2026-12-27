@@ -35,6 +35,7 @@ fn main() {
             let mut port: u16 = 1080;
             let mut mode = Mode::Stack;
             let mut filter: Option<Vec<String>> = None;
+            let mut hotplug = true;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -56,6 +57,9 @@ fn main() {
                         );
                         i += 1;
                     }
+                    "--no-hotplug" => {
+                        hotplug = false;
+                    }
                     _ => {}
                 }
                 i += 1;
@@ -76,6 +80,29 @@ fn main() {
                 eprintln!("failed to bind 127.0.0.1:{port}: {e}");
                 std::process::exit(1);
             });
+
+            // Lightweight adapter hot-plug refresh so USB tethered phones plugged in
+            // on Windows/Linux/macOS join automatically without restarting netwich-core.
+            if hotplug {
+                let watch_sched = Arc::clone(&sched);
+                let watch_filter = filter.clone();
+                let interval = if cfg!(target_os = "windows") {
+                    Duration::from_secs(12)
+                } else {
+                    Duration::from_secs(8)
+                };
+                thread::spawn(move || loop {
+                    thread::sleep(interval);
+                    let fresh = links::discover(watch_filter.as_deref());
+                    let (added, removed) = watch_sched.refresh_links(fresh);
+                    for name in added {
+                        println!("  + link attached: {name}");
+                    }
+                    for name in removed {
+                        println!("  - link detached: {name}");
+                    }
+                });
+            }
 
             // Periodic lightweight stats ticker
             let stats_sched = Arc::clone(&sched);
@@ -104,7 +131,7 @@ fn main() {
             }
         }
         _ => {
-            println!("Usage: netwich-core <links|proxy [--port 1080] [--mode stack|failover|sticky] [--links en0,en5]>");
+            println!("Usage: netwich-core <links|proxy [--port 1080] [--mode stack|failover|sticky] [--links en0,en5] [--no-hotplug]>");
         }
     }
 }

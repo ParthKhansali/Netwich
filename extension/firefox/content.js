@@ -1,4 +1,4 @@
-(()=>{(function(){if(window!==window.top||window.__netwichHUDInitialized)return;window.__netwichHUDInitialized=!0;let o=null,t=null,f=null,m=null,v=!1,h=!1,w=null;function g(e){return!e||e<=0?"0 B":e>=1073741824?(e/1073741824).toFixed(1)+" GB":e>=1048576?(e/1048576).toFixed(1)+" MB":e>=1024?(e/1024).toFixed(0)+" KB":e+" B"}function C(e){return!e||e<=0?"0 B/s":`${g(e)}/s`}function P(e){let n=e.split(".").pop()?.toLowerCase()||"";return["mp4","mov","webm","mkv","avi"].includes(n)?"\u{1F3AC}":["zip","rar","7z","tar","gz","dmg"].includes(n)?"\u{1F4E6}":["mp3","wav","flac","m4a"].includes(n)?"\u{1F3B5}":["png","jpg","jpeg","webp","svg","gif"].includes(n)?"\u{1F5BC}\uFE0F":["pdf","doc","docx","txt","epub"].includes(n)?"\u{1F4C4}":["exe","pkg","app","iso"].includes(n)?"\u{1F4BF}":"\u26A1"}function H(){if(t&&o&&document.contains(o))return t;let e=document.getElementById("netwich-download-hud-host");if(e)o=e;else{o=document.createElement("div"),o.id="netwich-download-hud-host",o.style.cssText="all: initial; position: fixed; top: 16px; right: 20px; z-index: 2147483647; pointer-events: none;";let s=document.body||document.documentElement;s&&s.appendChild(o)}return o.shadowRoot?(t=o.shadowRoot,t):(t=o.attachShadow({mode:"open"}),t.innerHTML=`
+(()=>{(function(){if(window!==window.top||window.__netwichHUDInitialized)return;window.__netwichHUDInitialized=!0;let l=null,t=null,u=null,m=null,v=!1,h=!1,w=null;function g(e){return!e||e<=0?"0 B":e>=1073741824?(e/1073741824).toFixed(1)+" GB":e>=1048576?(e/1048576).toFixed(1)+" MB":e>=1024?(e/1024).toFixed(0)+" KB":e+" B"}function D(e){return!e||e<=0?"0 B/s":`${g(e)}/s`}function H(e){let n=e.split(".").pop()?.toLowerCase()||"";return["mp4","mov","webm","mkv","avi"].includes(n)?"\u{1F3AC}":["zip","rar","7z","tar","gz","dmg"].includes(n)?"\u{1F4E6}":["mp3","wav","flac","m4a"].includes(n)?"\u{1F3B5}":["png","jpg","jpeg","webp","svg","gif"].includes(n)?"\u{1F5BC}\uFE0F":["pdf","doc","docx","txt","epub"].includes(n)?"\u{1F4C4}":["exe","pkg","app","iso"].includes(n)?"\u{1F4BF}":"\u26A1"}function M(){if(t&&l&&document.contains(l))return t;let e=document.getElementById("netwich-download-hud-host");if(e)l=e;else{l=document.createElement("div"),l.id="netwich-download-hud-host",l.style.cssText="all: initial; position: fixed; top: 16px; right: 20px; z-index: 2147483647; pointer-events: none;";let s=document.body||document.documentElement;s&&s.appendChild(l)}return l.shadowRoot?(t=l.shadowRoot,t):(t=l.attachShadow({mode:"open"}),t.innerHTML=`
       <style>
         * {
           box-sizing: border-box;
@@ -17,16 +17,15 @@
         .hud-card {
           width: 304px;
           border-radius: 16px;
-          background: rgba(20, 20, 26, 0.84);
-          backdrop-filter: blur(28px) saturate(190%);
-          -webkit-backdrop-filter: blur(28px) saturate(190%);
-          border: 1px solid rgba(255, 255, 255, 0.14);
-          box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55),
-                      0 1px 2px rgba(255, 255, 255, 0.18) inset;
-          color: #f2f2f7;
+          background: rgba(10, 11, 14, 0.94);
+          backdrop-filter: blur(22px);
+          -webkit-backdrop-filter: blur(22px);
+          border: 1px solid rgba(255, 255, 255, 0.10);
+          box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
+          color: #ffffff;
           overflow: hidden;
-          transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease, filter 0.25s ease;
-          transform: translateY(-16px) scale(0.97);
+          transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+          transform: translateY(-14px) scale(0.97);
           opacity: 0;
           display: block;
         }
@@ -46,21 +45,21 @@
           align-items: center;
           gap: 8px;
           padding: 7px 12px;
-          border-radius: 20px;
-          background: rgba(20, 20, 26, 0.88);
-          backdrop-filter: blur(24px) saturate(190%);
-          -webkit-backdrop-filter: blur(24px) saturate(190%);
-          border: 1px solid rgba(255, 255, 255, 0.16);
-          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+          border-radius: 999px;
+          background: rgba(10, 11, 14, 0.94);
+          backdrop-filter: blur(20px);
+          -webkit-backdrop-filter: blur(20px);
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
           cursor: pointer;
           color: #ffffff;
           font-size: 11.5px;
-          font-weight: 500;
+          font-weight: 600;
           transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s;
         }
 
         .hud-mini-pill:hover {
-          background: rgba(30, 30, 38, 0.95);
+          background: rgba(24, 25, 30, 0.96);
           transform: scale(1.03);
         }
 
@@ -69,7 +68,7 @@
         }
 
         .pill-speed {
-          color: #0A84FF;
+          color: #38d69e;
           font-weight: 600;
         }
 
@@ -88,22 +87,15 @@
           gap: 6px;
           font-size: 11.5px;
           font-weight: 600;
-          color: #a1a1a6;
+          color: rgba(255, 255, 255, 0.72);
         }
 
         .hud-dot {
-          width: 7px;
-          height: 7px;
+          width: 6px;
+          height: 6px;
           border-radius: 50%;
-          background: #30D158;
-          box-shadow: 0 0 6px #30D158;
-          animation: pulse 2s infinite ease-in-out;
-        }
-
-        @keyframes pulse {
-          0% { transform: scale(0.95); opacity: 0.8; }
-          50% { transform: scale(1.15); opacity: 1; box-shadow: 0 0 10px #30D158; }
-          100% { transform: scale(0.95); opacity: 0.8; }
+          background: #38d69e;
+          box-shadow: 0 0 6px rgba(56, 214, 158, 0.5);
         }
 
         .hud-controls {
@@ -142,12 +134,12 @@
           width: 38px;
           height: 38px;
           border-radius: 10px;
-          background: linear-gradient(135deg, rgba(10, 132, 255, 0.2), rgba(94, 92, 230, 0.15));
-          border: 1px solid rgba(10, 132, 255, 0.25);
+          background: rgba(255, 255, 255, 0.08);
+          border: 1px solid rgba(255, 255, 255, 0.12);
           display: flex;
           align-items: center;
           justify-content: center;
-          font-size: 19px;
+          font-size: 18px;
           flex-shrink: 0;
         }
 
@@ -173,11 +165,11 @@
           align-items: center;
           gap: 6px;
           font-size: 11px;
-          color: #8e8e93;
+          color: rgba(255, 255, 255, 0.58);
         }
 
         .hud-speed {
-          color: #0A84FF;
+          color: #38d69e;
           font-weight: 600;
           font-feature-settings: "tnum";
         }
@@ -185,37 +177,36 @@
         .hud-progress-wrap {
           margin-top: 5px;
           position: relative;
-          height: 5px;
-          background: rgba(255, 255, 255, 0.1);
-          border-radius: 2.5px;
+          height: 4px;
+          background: rgba(255, 255, 255, 0.14);
+          border-radius: 999px;
           overflow: hidden;
         }
 
         .hud-progress-bar {
           height: 100%;
           width: 0%;
-          background: linear-gradient(90deg, #0A84FF, #5E5CE6, #30D158);
-          border-radius: 2.5px;
+          background: #ffffff;
+          border-radius: 999px;
           transition: width 0.25s ease;
         }
 
         .hud-progress-bar.completed {
-          background: #30D158;
-          box-shadow: 0 0 8px rgba(48, 209, 88, 0.5);
+          background: #38d69e;
         }
 
         /* Acceleration Badge Strip */
         .hud-accel-strip {
           margin: 0 12px 6px 12px;
           padding: 4px 8px;
-          border-radius: 6px;
-          background: rgba(10, 132, 255, 0.1);
-          border: 1px solid rgba(10, 132, 255, 0.2);
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.06);
+          border: 1px solid rgba(255, 255, 255, 0.10);
           display: flex;
           align-items: center;
           justify-content: space-between;
           font-size: 10px;
-          color: #0A84FF;
+          color: rgba(255, 255, 255, 0.78);
           font-weight: 600;
         }
 
@@ -229,7 +220,7 @@
 
         .hud-percent {
           font-weight: 600;
-          color: #e5e5ea;
+          color: #ffffff;
           font-feature-settings: "tnum";
         }
 
@@ -239,20 +230,20 @@
         }
 
         .hud-btn {
-          background: #0A84FF;
-          border: 1px solid #0A84FF;
-          color: #ffffff;
+          background: #f4f4f6;
+          border: 1px solid #f4f4f6;
+          color: #000000;
           font-size: 11px;
-          font-weight: 500;
-          padding: 4px 10px;
-          border-radius: 6px;
+          font-weight: 600;
+          padding: 4px 11px;
+          border-radius: 999px;
           cursor: pointer;
           transition: background 0.15s ease;
         }
 
         .hud-btn:hover {
-          background: #0077ED;
-          border-color: #0077ED;
+          background: #ffffff;
+          border-color: #ffffff;
         }
       </style>
 
@@ -308,4 +299,4 @@
           <span class="pill-speed" id="pill-speed"></span>
         </div>
       </div>
-    `,t.getElementById("close-btn")?.addEventListener("click",()=>{if(h=!0,f?.id)try{sessionStorage.setItem("netwich_dismissed_"+f.id,"1")}catch{}E()}),t.getElementById("minimize-btn")?.addEventListener("click",()=>{v=!0,B()}),t.getElementById("mini-pill")?.addEventListener("click",()=>{v=!1,B()}),t.getElementById("open-app-btn")?.addEventListener("click",()=>{chrome.runtime.sendMessage({type:"OPEN_APP"})}),t)}function B(){if(!t)return;let e=t.getElementById("card"),n=t.getElementById("mini-pill");v?(e?.classList.add("minimized"),n?.classList.add("visible")):(e?.classList.remove("minimized"),n?.classList.remove("visible"))}function z(e,n=!1){if(h&&w===e.id)return;try{if(sessionStorage.getItem("netwich_dismissed_"+e.id)==="1")return}catch{}if(!n){if(!t)return;let d=t.getElementById("card"),D=t.getElementById("mini-pill");if(!(d?.classList.contains("visible")||D?.classList.contains("visible")))return}w!==e.id&&(h=!1,w=e.id);let i=H();f=e,m&&(clearTimeout(m),m=null);let F=i.getElementById("card"),k=i.getElementById("filename"),s=i.getElementById("status-text"),l=i.getElementById("speed"),a=i.getElementById("dot-sep"),r=i.getElementById("progress-bar"),x=i.getElementById("percent"),S=i.getElementById("file-icon"),c=i.getElementById("header-title"),p=i.getElementById("dot"),u=i.getElementById("accel-strip"),b=i.getElementById("accel-label"),y=i.getElementById("accel-detail"),_=i.getElementById("pill-info"),L=i.getElementById("pill-speed");k&&(k.textContent=e.filename),S&&(S.textContent=P(e.filename));let I=Math.min(100,Math.max(0,Math.round((e.progress||0)*100)));if(x&&(x.textContent=`${I}%`),r&&(r.style.width=`${I}%`),_){let d=g(e.downloadedBytes);_.textContent=`${d} (${I}%)`}if(L&&(L.textContent=e.speedBytesPerSec>0?C(e.speedBytesPerSec):""),e.isCompleted||e.status==="completed")c&&(c.textContent="Download Complete"),s&&(s.textContent=`Saved (${g(e.totalBytes)})`),l&&(l.style.display="none"),a&&(a.style.display="none"),u&&(u.style.display="none"),p&&(p.style.background="#30D158",p.style.boxShadow="0 0 10px #30D158"),r&&(r.classList.add("completed"),r.style.width="100%"),x&&(x.textContent="100%"),m=setTimeout(()=>{if(h=!0,f?.id)try{sessionStorage.setItem("netwich_dismissed_"+f.id,"1")}catch{}E()},4e3);else if(e.status==="failed")c&&(c.textContent="Download Failed"),s&&(s.textContent="Network connection lost"),l&&(l.style.display="none"),a&&(a.style.display="none"),u&&(u.style.display="none"),p&&(p.style.background="#FF453A",p.style.boxShadow="0 0 8px #FF453A");else{if(c&&(c.textContent="Netwich Accelerating"),r&&r.classList.remove("completed"),e.totalBytes>0){let d=g(e.downloadedBytes),D=g(e.totalBytes);s&&(s.textContent=`${d} of ${D}`)}else s&&(s.textContent="Chunking & accelerating...");if(e.speedBytesPerSec>0?(l&&(l.textContent=C(e.speedBytesPerSec),l.style.display="inline"),a&&(a.style.display="inline")):(l&&(l.style.display="none"),a&&(a.style.display="none")),u){u.style.display="flex";let d=e.linksCount||1;d>=2?(b&&(b.textContent=`Multi-Link (${d} active adapters)`),y&&(y.textContent="Dynamic chunking")):(b&&(b.textContent="Parallel Multi-Stream"),y&&(y.textContent="Single active link"))}}F?.classList.add("visible"),B()}function E(){if(!t)return;let e=t.getElementById("card"),n=t.getElementById("mini-pill");e?.classList.remove("visible"),n?.classList.remove("visible")}chrome.runtime.onMessage.addListener((e,n,i)=>{e.type==="NETWICH_SHOW_DOWNLOAD"?e.download&&(z(e.download,!0),i({success:!0})):e.type==="NETWICH_DOWNLOAD_PROGRESS"?e.download&&(z(e.download,!1),i({success:!0})):e.type==="NETWICH_HIDE_DOWNLOAD"&&(E(),i({success:!0}))})})();})();
+    `,t.getElementById("close-btn")?.addEventListener("click",()=>{if(h=!0,u?.id)try{sessionStorage.setItem("netwich_dismissed_"+u.id,"1")}catch{}k()}),t.getElementById("minimize-btn")?.addEventListener("click",()=>{v=!0,B()}),t.getElementById("mini-pill")?.addEventListener("click",()=>{v=!1,B()}),t.getElementById("open-app-btn")?.addEventListener("click",()=>{chrome.runtime.sendMessage({type:"OPEN_APP"})}),t)}function B(){if(!t)return;let e=t.getElementById("card"),n=t.getElementById("mini-pill");v?(e?.classList.add("minimized"),n?.classList.add("visible")):(e?.classList.remove("minimized"),n?.classList.remove("visible"))}function z(e,n=!1){if(h&&w===e.id)return;try{if(sessionStorage.getItem("netwich_dismissed_"+e.id)==="1")return}catch{}if(!n){if(!t)return;let r=t.getElementById("card"),C=t.getElementById("mini-pill");if(!(r?.classList.contains("visible")||C?.classList.contains("visible")))return}w!==e.id&&(h=!1,w=e.id);let i=M();u=e,m&&(clearTimeout(m),m=null);let S=i.getElementById("card"),E=i.getElementById("filename"),s=i.getElementById("status-text"),o=i.getElementById("speed"),d=i.getElementById("dot-sep"),a=i.getElementById("progress-bar"),x=i.getElementById("percent"),_=i.getElementById("file-icon"),c=i.getElementById("header-title"),p=i.getElementById("dot"),f=i.getElementById("accel-strip"),b=i.getElementById("accel-label"),y=i.getElementById("accel-detail"),L=i.getElementById("pill-info"),P=i.getElementById("pill-speed");E&&(E.textContent=e.filename),_&&(_.textContent=H(e.filename));let I=Math.min(100,Math.max(0,Math.round((e.progress||0)*100)));if(x&&(x.textContent=`${I}%`),a&&(a.style.width=`${I}%`),L){let r=g(e.downloadedBytes);L.textContent=`${r} (${I}%)`}if(P&&(P.textContent=e.speedBytesPerSec>0?D(e.speedBytesPerSec):""),e.isCompleted||e.status==="completed")c&&(c.textContent="Download Complete"),s&&(s.textContent=`Saved (${g(e.totalBytes)})`),o&&(o.style.display="none"),d&&(d.style.display="none"),f&&(f.style.display="none"),p&&(p.style.background="#30D158",p.style.boxShadow="0 0 10px #30D158"),a&&(a.classList.add("completed"),a.style.width="100%"),x&&(x.textContent="100%"),m=setTimeout(()=>{if(h=!0,u?.id)try{sessionStorage.setItem("netwich_dismissed_"+u.id,"1")}catch{}k()},4e3);else if(e.status==="failed")c&&(c.textContent="Download Failed"),s&&(s.textContent="Network connection lost"),o&&(o.style.display="none"),d&&(d.style.display="none"),f&&(f.style.display="none"),p&&(p.style.background="#FF453A",p.style.boxShadow="0 0 8px #FF453A");else{if(c&&(c.textContent="Netwich Accelerating"),a&&a.classList.remove("completed"),e.totalBytes>0){let r=g(e.downloadedBytes),C=g(e.totalBytes);s&&(s.textContent=`${r} of ${C}`)}else s&&(s.textContent="Chunking & accelerating...");if(e.speedBytesPerSec>0?(o&&(o.textContent=D(e.speedBytesPerSec),o.style.display="inline"),d&&(d.style.display="inline")):(o&&(o.style.display="none"),d&&(d.style.display="none")),f){f.style.display="flex";let r=e.linksCount||1;r>=2?(b&&(b.textContent=`Multi-Link (${r} active adapters)`),y&&(y.textContent="Dynamic chunking")):(b&&(b.textContent="Parallel Multi-Stream"),y&&(y.textContent="Single active link"))}}S?.classList.add("visible"),B()}function k(){if(!t)return;let e=t.getElementById("card"),n=t.getElementById("mini-pill");e?.classList.remove("visible"),n?.classList.remove("visible")}chrome.runtime.onMessage.addListener((e,n,i)=>{e.type==="NETWICH_SHOW_DOWNLOAD"?e.download&&(z(e.download,!0),i({success:!0})):e.type==="NETWICH_DOWNLOAD_PROGRESS"?e.download&&(z(e.download,!1),i({success:!0})):e.type==="NETWICH_HIDE_DOWNLOAD"&&(k(),i({success:!0}))})})();})();

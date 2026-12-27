@@ -34,7 +34,7 @@ private enum StatusFilter: String, CaseIterable, Identifiable {
 }
 
 struct DownloadsPage: View {
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.showsSidebar) private var showsSidebar
     @Bindable var state: AppState
     var scope: DownloadScope
     var onNewDownload: () -> Void
@@ -52,22 +52,43 @@ struct DownloadsPage: View {
     @State private var checksumTarget: DownloadItem? = nil
 
     var body: some View {
-        VStack(spacing: 0) {
-            toolbar
-            Divider().overlay(Palette.cardBorder(scheme, opacity: 0.08))
-            summary
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(alignment: .bottom, spacing: 14) {
+                    PageTitle(
+                        title: scope == .completed ? "History" : "Downloads",
+                        subtitle: scope == .completed
+                            ? "Completed transfers with SHA-256 and MD5 integrity checks."
+                            : "Dynamic chunking with automatic work stealing across active links."
+                    )
 
-            if scope == .active, let clipURL = clipboardURL {
-                clipboardBanner(clipURL)
-            }
+                    HStack(spacing: 8) {
+                        if scope == .active {
+                            CapsuleButton(title: "Batch Import", leadingImage: "list.bullet.rectangle", action: onBatchDownload)
+                        } else {
+                            CapsuleButton(title: "Open Folder", leadingImage: "folder") {
+                                state.openDefaultDownloadFolder()
+                            }
+                        }
+                        CapsuleButton(title: "New Download", leadingImage: "plus", prominent: true, action: onNewDownload)
+                    }
+                }
+                .padding(.top, showsSidebar ? 26 : TrafficLights.clearance + 14)
 
-            if items.isEmpty {
-                EmptyDownloads(scope: scope, onNewDownload: onNewDownload, onBatchDownload: onBatchDownload)
-            } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 9) {
+                toolbar
+
+                if scope == .active, let clipURL = clipboardURL {
+                    clipboardBanner(clipURL)
+                }
+
+                if items.isEmpty {
+                    EmptyDownloads(scope: scope, onNewDownload: onNewDownload, onBatchDownload: onBatchDownload)
+                        .frame(minHeight: 360)
+                } else {
+                    VStack(spacing: 4) {
+                        summaryRow
                         ForEach(items) { item in
-                            DownloadCard(
+                            DownloadRow(
                                 state: state,
                                 item: item,
                                 selectionMode: selectionMode,
@@ -81,10 +102,13 @@ struct DownloadsPage: View {
                             )
                         }
                     }
-                    .padding(16)
                 }
             }
+            .padding(.horizontal, Theme.gutter)
+            .padding(.bottom, Theme.bottomRoom)
         }
+        .scrollIndicators(.never)
+        .background(Theme.background)
         .sheet(item: $refreshTarget) { item in
             RefreshLinkSheet(state: state, item: item)
         }
@@ -115,27 +139,26 @@ struct DownloadsPage: View {
 
     private func clipboardBanner(_ url: URL) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "doc.on.clipboard.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Palette.readable(Palette.accent, scheme: scheme))
+            Image(systemName: "doc.on.clipboard")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
             Text("Link in clipboard:")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
             Text(url.host ?? url.absoluteString)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Theme.secondaryText)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
-            Button("Download now") {
+            CapsuleButton(title: "Download", leadingImage: "arrow.down", prominent: true) {
                 state.addDownload(url: url)
                 state.showToast("Added from clipboard")
             }
-            .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Palette.accent.opacity(0.08))
-        .overlay(Rectangle().fill(Palette.accent.opacity(0.20)).frame(height: 1), alignment: .bottom)
+        .padding(.vertical, 10)
+        .darkPanel(cornerRadius: 12, strokeOpacity: 0.12)
     }
 
     @ViewBuilder
@@ -146,31 +169,23 @@ struct DownloadsPage: View {
                     selected = (selected.count == items.count) ? [] : Set(items.map(\.id))
                 } label: {
                     Image(systemName: selected.count == items.count && !items.isEmpty ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 14))
-                        .foregroundStyle(selected.isEmpty ? Color.secondary : Palette.accent)
+                        .font(.system(size: 15))
+                        .foregroundStyle(selected.isEmpty ? Theme.secondaryText : .white)
                 }
                 .buttonStyle(.plain)
 
                 Text("\(selected.count) selected")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.secondaryText)
                 Spacer()
-                Button("Resume") { state.resumeDownloads(selected) }
-                    .buttonStyle(GlassButtonStyle())
+                CapsuleButton(title: "Resume") { state.resumeDownloads(selected) }
                     .disabled(selected.isEmpty)
-                Button("Pause") { state.pauseDownloads(selected) }
-                    .buttonStyle(GlassButtonStyle())
+                CapsuleButton(title: "Pause") { state.pauseDownloads(selected) }
                     .disabled(selected.isEmpty)
-                Button(role: .destructive) { confirmDelete = true } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-                .buttonStyle(GlassButtonStyle(tint: Palette.rose))
-                .disabled(selected.isEmpty)
-                Button("Done") { finishSelection() }
-                    .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
+                CapsuleButton(title: "Delete") { confirmDelete = true }
+                    .disabled(selected.isEmpty)
+                CapsuleButton(title: "Done", prominent: true) { finishSelection() }
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
         } else {
             HStack(spacing: 8) {
                 SearchField(text: $search, placeholder: scope == .completed ? "Search history" : "Search downloads")
@@ -185,7 +200,15 @@ struct DownloadsPage: View {
                             Button(cat.rawValue) { categoryFilter = cat }
                         }
                     } label: {
-                        Label(categoryFilter?.rawValue ?? "Category", systemImage: "line.3.horizontal.decrease.circle")
+                        HStack(spacing: 5) {
+                            Image(systemName: "line.3.horizontal.decrease")
+                            Text(categoryFilter?.rawValue ?? "Category")
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 28)
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -208,51 +231,42 @@ struct DownloadsPage: View {
                     }
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Color.white.opacity(0.08)))
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Sort downloads")
 
                 if !items.isEmpty {
-                    Button {
+                    BarButton(systemImage: "checkmark.circle", size: 28, iconSize: 12, help: "Select multiple") {
                         withAnimation(Motion.morph) {
                             selectionMode = true
                             selected.removeAll()
                         }
-                    } label: { Image(systemName: "checkmark.circle") }
-                    .buttonStyle(IconActionStyle())
-                    .help("Select multiple")
+                    }
                 }
 
                 if scope == .active {
                     if state.pausedDownloadsCount > 0 || state.failedDownloadsCount > 0 {
-                        Button { state.resumeAllDownloads() } label: { Image(systemName: "play.fill") }
-                            .buttonStyle(IconActionStyle(tint: Palette.mint))
-                            .help("Resume all (Cmd+Opt+R)")
+                        BarButton(systemImage: "play.fill", size: 28, iconSize: 11, help: "Resume all (Cmd+Opt+R)") {
+                            state.resumeAllDownloads()
+                        }
                     }
                     if state.activeDownloadsCount > 0 {
-                        Button { state.pauseAllDownloads() } label: { Image(systemName: "pause.fill") }
-                            .buttonStyle(IconActionStyle(tint: Palette.amber))
-                            .help("Pause all (Cmd+Opt+P)")
+                        BarButton(systemImage: "pause.fill", size: 28, iconSize: 11, help: "Pause all (Cmd+Opt+P)") {
+                            state.pauseAllDownloads()
+                        }
                     }
-                    Button(action: onBatchDownload) {
-                        Image(systemName: "list.bullet.rectangle")
-                    }
-                    .buttonStyle(IconActionStyle())
-                    .help("Batch import links (Cmd+Shift+N)")
-                } else {
-                    Button { state.openDefaultDownloadFolder() } label: { Image(systemName: "folder") }
-                        .buttonStyle(IconActionStyle())
-                        .help("Open downloads folder")
-                    if state.completedDownloadsCount > 0 {
-                        Button(role: .destructive) { confirmClear = true } label: { Image(systemName: "trash") }
-                            .buttonStyle(IconActionStyle(tint: Palette.rose))
-                            .help("Clear history")
+                } else if state.completedDownloadsCount > 0 {
+                    BarButton(systemImage: "trash", size: 28, iconSize: 11, help: "Clear history") {
+                        confirmClear = true
                     }
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 11)
         }
     }
 
@@ -279,44 +293,46 @@ struct DownloadsPage: View {
                 }
             }
         } label: {
-            Label(state.speedLimitBytesPerSec == 0 ? "No Cap" : activeLabel, systemImage: "speedometer")
-                .font(.system(size: 10.5, weight: .semibold))
+            HStack(spacing: 5) {
+                Image(systemName: "speedometer").font(.system(size: 10.5))
+                Text(state.speedLimitBytesPerSec == 0 ? "No Cap" : activeLabel)
+            }
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .background(Capsule().fill(Color.white.opacity(state.speedLimitBytesPerSec == 0 ? 0.08 : 0.16)))
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
         .help("Global download speed limit")
     }
 
-    @ViewBuilder
-    private var summary: some View {
-        if !items.isEmpty {
-            let totalSpeed = items.reduce(0.0) { $0 + $1.speedBytesPerSec }
-            let downloaded = items.reduce(Int64(0)) { $0 + max(0, $1.downloadedBytes) }
-            let total = items.reduce(Int64(0)) { $0 + max($1.totalBytes, $1.downloadedBytes) }
+    private var summaryRow: some View {
+        let totalSpeed = items.reduce(0.0) { $0 + $1.speedBytesPerSec }
+        let downloaded = items.reduce(Int64(0)) { $0 + max(0, $1.downloadedBytes) }
+        let total = items.reduce(Int64(0)) { $0 + max($1.totalBytes, $1.downloadedBytes) }
 
-            HStack(spacing: 8) {
-                Text("\(items.count) item\(items.count == 1 ? "" : "s")")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                if total > 0 {
-                    Text("-").foregroundStyle(.secondary.opacity(0.4))
-                    Text(scope == .active ? "\(ByteFormat.size(downloaded)) of \(ByteFormat.size(total))" : ByteFormat.size(total))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if totalSpeed > 0 {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.down").font(.system(size: 9, weight: .bold))
-                        Text(ByteFormat.rate(totalSpeed))
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    }
-                    .foregroundStyle(Palette.readable(Palette.accent, scheme: scheme))
+        return HStack(spacing: 8) {
+            Text("\(items.count) item\(items.count == 1 ? "" : "s")")
+            if total > 0 {
+                Text("·")
+                Text(scope == .active ? "\(ByteFormat.size(downloaded)) of \(ByteFormat.size(total))" : ByteFormat.size(total))
+            }
+            Spacer()
+            if totalSpeed > 0 {
+                HStack(spacing: 5) {
+                    LiveDot(color: Palette.mint, size: 6, pulsing: true)
+                    Text(ByteFormat.rate(totalSpeed))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
         }
+        .font(.system(size: 11.5))
+        .foregroundStyle(Theme.tertiaryText)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 4)
     }
 
     private var filterCounts: [StatusFilter: Int] {
@@ -372,7 +388,6 @@ struct DownloadsPage: View {
               !state.downloads.contains(where: { $0.url == url }) else {
             return nil
         }
-        // Only suggest URLs that look like files/downloads to avoid nagging on random web links.
         let ext = url.pathExtension.lowercased()
         let downloadExts: Set<String> = ["zip", "dmg", "pkg", "iso", "tar", "gz", "7z", "rar", "mp4", "mkv", "mov", "pdf", "exe", "msi", "apk", "deb", "bin", "safetensors", "gguf"]
         return downloadExts.contains(ext) ? url : nil
@@ -386,10 +401,9 @@ struct DownloadsPage: View {
     }
 }
 
-// MARK: - Download Card
+// MARK: - Clean Hairline-Free Download Row (Mochy SongRow Rhythm)
 
-struct DownloadCard: View {
-    @Environment(\.colorScheme) private var scheme
+struct DownloadRow: View {
     @Bindable var state: AppState
     var item: DownloadItem
     var selectionMode: Bool = false
@@ -402,28 +416,28 @@ struct DownloadCard: View {
 
     var body: some View {
         let chunks = item.snapshotChunks()
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 11) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
                 if selectionMode {
                     Button { onToggle?() } label: {
                         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                             .font(.system(size: 15))
-                            .foregroundStyle(isSelected ? Palette.accent : Color.secondary)
+                            .foregroundStyle(isSelected ? .white : Theme.secondaryText)
                     }
                     .buttonStyle(.plain)
                 }
 
-                FileGlyph(filename: item.filename)
+                FileGlyph(filename: item.filename, isActive: item.status == .downloading)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 7) {
                         Text(item.filename)
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.white)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        StatusPill(text: shortStatus, color: Palette.forStatus(item.status))
                         if item.stolenSplits > 0 {
-                            StatusPill(text: "\(item.stolenSplits) split\(item.stolenSplits == 1 ? "" : "s")", color: Palette.cyan, showsDot: false)
+                            StatusPill(text: "\(item.stolenSplits) splits", color: Palette.cyan, showsDot: false)
                         }
                         if item.linkPolicy != .allLinks {
                             StatusPill(text: item.linkPolicy.title, color: Palette.amber, showsDot: false)
@@ -434,34 +448,40 @@ struct DownloadCard: View {
                     }
 
                     Text(metaLine(chunks: chunks))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.secondaryText)
                         .lineLimit(1)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer(minLength: 6)
+                if item.status == .downloading {
+                    Text("\(Int(item.progress * 100))%")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                } else {
+                    Text(shortStatus)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(item.status.isFailed ? Palette.rose : Theme.secondaryText)
+                }
 
-                HStack(spacing: 5) { primaryAction }
-                    .opacity(hover || selectionMode ? 1 : 0.7)
+                HStack(spacing: 4) { primaryAction }
+                    .opacity(hover || selectionMode ? 1 : 0.72)
 
                 Menu { menuItems } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Theme.secondaryText)
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .frame(width: 24, height: 24)
+                .opacity(hover ? 1 : 0.45)
             }
 
             if showsProgress {
-                ProgressTrack(
-                    progress: item.progress,
-                    tint: Palette.forStatus(item.status),
-                    animated: item.status == .downloading
-                )
+                ProgressTrack(progress: item.progress, tint: .white, animated: item.status == .downloading)
                 if chunks.count > 1 {
                     ChunkStrip(chunks: chunks)
                 }
@@ -471,14 +491,11 @@ struct DownloadCard: View {
                 failureRow(reason: reason)
             }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(isSelected ? Palette.accent.opacity(0.10) : Palette.cardFill(scheme))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(isSelected ? Palette.accent.opacity(0.55) : Palette.cardBorder(scheme, opacity: hover ? 0.14 : 0.08), lineWidth: 0.8)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isSelected ? Theme.selected : (hover ? Theme.hover : .clear))
         )
         .contentShape(Rectangle())
         .onHover { hovering in
@@ -500,7 +517,7 @@ struct DownloadCard: View {
     private var shortStatus: String {
         switch item.status {
         case .completed: return "Done"
-        case .downloading: return "Downloading"
+        case .downloading: return "Active"
         case .paused: return "Paused"
         case .probing: return "Preparing"
         case .queued: return "Queued"
@@ -525,16 +542,12 @@ struct DownloadCard: View {
         }
         if chunks.count > 1 && item.status != .completed {
             let uniqueIfaces = Set(chunks.compactMap(\.assignedInterface))
-            if uniqueIfaces.count > 1 {
-                parts.append("\(uniqueIfaces.count) links · \(chunks.count) chunks")
-            } else {
-                parts.append("\(chunks.count) chunks")
-            }
+            parts.append(uniqueIfaces.count > 1 ? "\(uniqueIfaces.count) links · \(chunks.count) chunks" : "\(chunks.count) chunks")
         }
         if parts.isEmpty {
             parts.append(item.url.host ?? "Waiting")
         }
-        return parts.joined(separator: "  ·  ")
+        return parts.joined(separator: " · ")
     }
 
     @ViewBuilder
@@ -546,7 +559,7 @@ struct DownloadCard: View {
                 .help("Pause")
         case .paused, .failed:
             Button { state.resumeDownload(item.id) } label: { Image(systemName: "play.fill") }
-                .buttonStyle(IconActionStyle(tint: Palette.mint))
+                .buttonStyle(IconActionStyle())
                 .help("Resume")
         case .completed:
             Button { state.openDownloadedFile(item) } label: { Image(systemName: "arrow.up.forward.app") }
@@ -558,24 +571,22 @@ struct DownloadCard: View {
     }
 
     private func failureRow(reason: String) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 10))
-                .foregroundStyle(Palette.readable(Palette.rose, scheme: scheme))
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.rose)
             Text(reason)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.secondaryText)
                 .lineLimit(2)
             Spacer(minLength: 4)
             if item.isExpiredLinkError, let onRefreshLink {
-                Button("Refresh Link", action: onRefreshLink)
-                    .buttonStyle(GlassButtonStyle(tint: Palette.amber, isProminent: true))
+                CapsuleButton(title: "Refresh Link", prominent: true, action: onRefreshLink)
             }
-            Button("Retry") { state.resumeDownload(item.id) }
-                .buttonStyle(GlassButtonStyle(tint: Palette.rose))
+            CapsuleButton(title: "Retry") { state.resumeDownload(item.id) }
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.rose.opacity(0.08)))
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.rose.opacity(0.10)))
     }
 
     @ViewBuilder
@@ -618,40 +629,40 @@ struct DownloadCard: View {
     }
 }
 
-// MARK: - Progress Visuals
+// MARK: - Progress Visuals (Hover-Thickening SeekBar Feel)
 
 struct ProgressTrack: View {
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var progress: Double
-    var tint: Color
+    var tint: Color = .white
     var animated: Bool
 
+    @State private var isHovered = false
     @State private var shimmer = false
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(Palette.subtleTrack(scheme))
+                Capsule().fill(Color.white.opacity(0.16))
                 Capsule()
-                    .fill(LinearGradient(colors: [tint, tint.opacity(0.62)], startPoint: .leading, endPoint: .trailing))
+                    .fill(tint.opacity(0.92))
                     .frame(width: max(4, geo.size.width * min(1, max(0, progress))))
                     .overlay(alignment: .trailing) {
                         if animated && !reduceMotion {
-                            LinearGradient(
-                                colors: [.clear, Color.white.opacity(0.55), .clear],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                            .frame(width: 46)
-                            .offset(x: shimmer ? 6 : -52)
-                            .clipShape(Capsule())
+                            LinearGradient(colors: [.clear, .white.opacity(0.55), .clear], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: 46)
+                                .offset(x: shimmer ? 6 : -52)
+                                .clipShape(Capsule())
                         }
                     }
             }
+            .frame(height: isHovered ? 7 : 4.5)
+            .frame(maxHeight: .infinity)
             .clipShape(Capsule())
         }
-        .frame(height: 6)
+        .frame(height: 10)
+        .onHover { isHovered = $0 }
+        .animation(Motion.press, value: isHovered)
         .onAppear {
             guard animated && !reduceMotion else { return }
             withAnimation(.linear(duration: 1.8).repeatForever(autoreverses: false)) {
@@ -662,20 +673,19 @@ struct ProgressTrack: View {
 }
 
 struct ChunkStrip: View {
-    @Environment(\.colorScheme) private var scheme
     var chunks: [ChunkState]
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(chunks.prefix(32)) { chunk in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Palette.subtleTrack(scheme))
+                    Capsule().fill(Color.white.opacity(0.10))
                     Capsule()
                         .fill(color(for: chunk))
                         .scaleEffect(x: max(0.02, chunk.progress), y: 1, anchor: .leading)
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 3.5)
+                .frame(height: 3)
                 .help("Chunk \(chunk.id + 1) · \(chunk.assignedInterface ?? "auto") · \(Int(chunk.progress * 100))%")
             }
         }
@@ -683,29 +693,26 @@ struct ChunkStrip: View {
 
     private func color(for chunk: ChunkState) -> Color {
         if chunk.isCompleted { return Palette.mint }
-        if let iface = chunk.assignedInterface {
-            if iface.hasPrefix("feth") || iface == "en5" || iface == "en6" { return Palette.amber }
+        if let iface = chunk.assignedInterface, iface.hasPrefix("feth") || iface == "en5" || iface == "en6" {
+            return Palette.amber
         }
-        return Palette.accent
+        return .white.opacity(0.85)
     }
 }
 
 struct FileGlyph: View {
-    @Environment(\.colorScheme) private var scheme
     var filename: String
+    var isActive: Bool = false
 
     var body: some View {
         let style = Self.style(for: filename)
         ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(style.color.opacity(0.14))
-                .frame(width: 36, height: 36)
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(style.color.opacity(0.22), lineWidth: 0.7)
-                .frame(width: 36, height: 36)
-            Image(systemName: style.icon)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Palette.readable(style.color, scheme: scheme))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isActive ? Palette.accent.opacity(0.16) : Theme.surface)
+                .frame(width: 38, height: 38)
+            Image(systemName: isActive ? "arrow.down" : style.icon)
+                .font(.system(size: 15, weight: isActive ? .bold : .medium))
+                .foregroundStyle(isActive ? Palette.accent : .white.opacity(0.86))
         }
     }
 
@@ -723,81 +730,55 @@ struct FileGlyph: View {
     }
 }
 
-// MARK: - Toolbar Pieces
+// MARK: - Search & Filter Pills
 
 private struct SearchField: View {
-    @Environment(\.colorScheme) private var scheme
     @Binding var text: String
     var placeholder: String
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.secondaryText)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
-                .font(.system(size: 11.5))
+                .font(.system(size: 12))
+                .foregroundStyle(.white)
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.secondaryText)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .frame(width: 170)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.cardFill(scheme)))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.cardBorder(scheme, opacity: 0.08), lineWidth: 0.7))
+        .padding(.horizontal, 12)
+        .frame(width: 196, height: 30)
+        .background(Capsule().fill(Color.white.opacity(0.08)))
     }
 }
 
 private struct StatusFilterBar: View {
-    @Environment(\.colorScheme) private var scheme
     @Binding var selection: StatusFilter
     var counts: [StatusFilter: Int]
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 6) {
             ForEach(StatusFilter.allCases) { option in
                 let isSelected = selection == option
-                Button {
+                let count = counts[option] ?? 0
+                let label = (count > 0 && option != .all) ? "\(option.title) \(count)" : option.title
+                CapsuleButton(title: label, isSelected: isSelected) {
                     withAnimation(Motion.snappy) { selection = option }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(option.title)
-                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-                        let count = counts[option] ?? 0
-                        if count > 0, option != .all {
-                            Text("\(count)")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .monospacedDigit()
-                        }
-                    }
-                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background {
-                        if isSelected {
-                            Capsule().fill(scheme == .dark ? Color.white.opacity(0.11) : Color.white.opacity(0.9))
-                                .overlay(Capsule().strokeBorder(Palette.cardBorder(scheme, opacity: 0.12), lineWidth: 0.6))
-                        }
-                    }
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
             }
         }
-        .padding(2)
-        .background(Capsule().fill(Palette.cardFill(scheme)))
     }
 }
 
 private struct EmptyDownloads: View {
-    @Environment(\.colorScheme) private var scheme
     var scope: DownloadScope
     var onNewDownload: () -> Void
     var onBatchDownload: () -> Void
@@ -806,45 +787,38 @@ private struct EmptyDownloads: View {
         VStack(spacing: 14) {
             Spacer()
             ZStack {
-                Circle()
-                    .fill(Palette.accent.opacity(0.12))
-                    .frame(width: 72, height: 72)
-                Image(systemName: scope == .completed ? "clock.arrow.circlepath" : "arrow.down.circle")
-                    .font(.system(size: 28, weight: .light))
-                    .foregroundStyle(Palette.readable(Palette.accent, scheme: scheme))
+                Circle().fill(Theme.panel).frame(width: 72, height: 72)
+                Image(systemName: scope == .completed ? "clock" : "arrow.down")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(Theme.secondaryText)
             }
             VStack(spacing: 5) {
                 Text(scope == .completed ? "No finished downloads yet" : "Nothing in the queue")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
                 Text(scope == .completed
-                     ? "Completed transfers are kept here with SHA-256 verification."
+                     ? "Completed transfers live here with SHA-256 verification."
                      : "Add a link, batch import a list, or send a download from your browser.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.secondaryText)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 340)
+                    .frame(maxWidth: 360)
             }
             HStack(spacing: 8) {
                 if scope == .active {
-                    Button("Batch Import", action: onBatchDownload)
-                        .buttonStyle(GlassButtonStyle())
+                    CapsuleButton(title: "Batch Import", action: onBatchDownload)
                 }
-                Button(action: onNewDownload) {
-                    Label("New Download", systemImage: "plus")
-                }
-                .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
+                CapsuleButton(title: "New Download", leadingImage: "plus", prominent: true, action: onNewDownload)
             }
             Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(20)
+        .frame(maxWidth: .infinity)
     }
 }
 
 // MARK: - Sheets
 
 struct NewDownloadSheet: View {
-    @Environment(\.colorScheme) private var scheme
     @Bindable var state: AppState
     @Binding var isPresented: Bool
 
@@ -865,34 +839,30 @@ struct NewDownloadSheet: View {
 
     var body: some View {
         ZStack {
-            AuroraBackdrop(isActive: true)
+            AmbientBackdrop(palette: .stack, animate: false)
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    ZStack {
-                        Circle().fill(Palette.accent.opacity(0.14)).frame(width: 30, height: 30)
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Palette.readable(Palette.accent, scheme: scheme))
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("New download").font(.system(size: 14, weight: .semibold))
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("New Download")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(.white)
                         Text("Dynamic chunking with automatic work stealing")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.secondaryText)
                     }
                     Spacer()
-                    Button { isPresented = false } label: { Image(systemName: "xmark") }
-                        .buttonStyle(IconActionStyle())
+                    BarButton(systemImage: "xmark", size: 28, iconSize: 11) { isPresented = false }
                 }
-                .padding(16)
+                .padding(20)
 
-                Divider().overlay(Palette.cardBorder(scheme, opacity: 0.08))
+                Rectangle().fill(Theme.hairline).frame(height: 1)
 
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
                     field(title: "Link") {
                         TextField("https://example.com/file.zip", text: $urlString)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 12))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.white)
                             .onSubmit(start)
                     }
 
@@ -900,7 +870,8 @@ struct NewDownloadSheet: View {
                         field(title: "Save as (optional)") {
                             TextField("Auto-detected", text: $filename)
                                 .textFieldStyle(.plain)
-                                .font(.system(size: 12))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.white)
                         }
                         field(title: "Link policy") {
                             Picker("", selection: $linkPolicy) {
@@ -918,19 +889,19 @@ struct NewDownloadSheet: View {
                     field(title: "SHA-256 or MD5 checksum (optional)") {
                         TextField("Paste expected hash to auto-verify", text: $checksum)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 11.5, design: .monospaced))
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.white)
                     }
 
                     field(title: "Folder") {
                         HStack(spacing: 8) {
                             Text(folder.path)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.secondaryText)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer()
-                            Button("Choose...") { chooseFolder() }
-                                .buttonStyle(GlassButtonStyle())
+                            CapsuleButton(title: "Choose...") { chooseFolder() }
                         }
                     }
 
@@ -940,38 +911,38 @@ struct NewDownloadSheet: View {
                                 get: { Double(concurrency) },
                                 set: { concurrency = Int($0 / 2) * 2 }
                             ), in: 2...32, step: 2)
-                            .tint(Palette.accent)
+                            .tint(.white)
                             Text("\(concurrency)")
-                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white)
                                 .frame(width: 24, alignment: .trailing)
                         }
                     }
 
                     if let errorText {
-                        Text(errorText).font(.system(size: 11)).foregroundStyle(Palette.readable(Palette.rose, scheme: scheme))
+                        Text(errorText).font(.system(size: 11.5)).foregroundStyle(Palette.rose)
                     }
                 }
-                .padding(18)
+                .padding(20)
 
-                Divider().overlay(Palette.cardBorder(scheme, opacity: 0.08))
+                Rectangle().fill(Theme.hairline).frame(height: 1)
 
                 HStack {
-                    Button("Cancel") { isPresented = false }
-                        .buttonStyle(GlassButtonStyle())
+                    CapsuleButton(title: "Cancel") { isPresented = false }
                         .keyboardShortcut(.cancelAction)
                     Spacer()
-                    Button("Start Download", action: start)
-                        .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
+                    CapsuleButton(title: "Start Download", leadingImage: "arrow.down", prominent: true, action: start)
                         .keyboardShortcut(.defaultAction)
                         .disabled(urlString.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                .padding(15)
+                .padding(16)
             }
             .frame(width: 500)
-            .glassSurface(cornerRadius: 20)
+            .glassCard(cornerRadius: 22, tint: 0.72)
             .padding(18)
         }
-        .frame(width: 540, height: 500)
+        .preferredColorScheme(.dark)
+        .frame(width: 540, height: 520)
         .onAppear(perform: prefillFromClipboard)
     }
 
@@ -979,10 +950,9 @@ struct NewDownloadSheet: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title.uppercased()).microLabel()
             content()
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Palette.cardFill(scheme)))
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.cardBorder(scheme, opacity: 0.08), lineWidth: 0.7))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.06)))
         }
     }
 
@@ -1024,7 +994,6 @@ struct NewDownloadSheet: View {
 }
 
 struct BatchDownloadSheet: View {
-    @Environment(\.colorScheme) private var scheme
     @Bindable var state: AppState
     @Binding var isPresented: Bool
     @State private var rawText = ""
@@ -1043,25 +1012,24 @@ struct BatchDownloadSheet: View {
 
     var body: some View {
         ZStack {
-            AuroraBackdrop(isActive: true)
+            AmbientBackdrop(palette: .stack, animate: false)
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Batch import links").font(.system(size: 14.5, weight: .semibold))
-                        Text("Paste one http or https URL per line").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text("Batch import links").font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
+                        Text("Paste one http or https URL per line").font(.system(size: 11.5)).foregroundStyle(Theme.secondaryText)
                     }
                     Spacer()
-                    Button { isPresented = false } label: { Image(systemName: "xmark") }
-                        .buttonStyle(IconActionStyle())
+                    BarButton(systemImage: "xmark", size: 28, iconSize: 11) { isPresented = false }
                 }
 
                 TextEditor(text: $rawText)
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white)
                     .frame(height: 190)
                     .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.cardFill(scheme)))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.cardBorder(scheme, opacity: 0.09), lineWidth: 0.7))
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
 
                 HStack {
                     Picker("Policy", selection: $linkPolicy) {
@@ -1071,28 +1039,27 @@ struct BatchDownloadSheet: View {
                     .frame(width: 200)
                     Spacer()
                     Text("\(parsedURLs.count) valid link\(parsedURLs.count == 1 ? "" : "s")")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.secondaryText)
                 }
 
                 HStack {
-                    Button("Cancel") { isPresented = false }
-                        .buttonStyle(GlassButtonStyle())
+                    CapsuleButton(title: "Cancel") { isPresented = false }
                     Spacer()
-                    Button("Queue \(parsedURLs.count) Download\(parsedURLs.count == 1 ? "" : "s")") {
+                    CapsuleButton(title: "Queue \(parsedURLs.count) Download\(parsedURLs.count == 1 ? "" : "s")", prominent: true) {
                         state.addBatchDownloads(urls: parsedURLs, linkPolicy: linkPolicy)
                         isPresented = false
                     }
-                    .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
                     .disabled(parsedURLs.isEmpty)
                 }
             }
-            .padding(20)
+            .padding(22)
             .frame(width: 500)
-            .glassSurface(cornerRadius: 20)
+            .glassCard(cornerRadius: 22, tint: 0.72)
             .padding(18)
         }
-        .frame(width: 540, height: 370)
+        .preferredColorScheme(.dark)
+        .frame(width: 540, height: 390)
     }
 }
 
@@ -1104,28 +1071,29 @@ struct RefreshLinkSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Refresh expired link").font(.system(size: 15, weight: .semibold))
+            Text("Refresh expired link").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
             Text("Paste a new download URL for \(item.filename). Netwich keeps your \(ByteFormat.size(item.downloadedBytes)) of saved progress.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.secondaryText)
             TextField("https://...", text: $freshURL)
                 .textFieldStyle(.roundedBorder)
             HStack {
-                Button("Cancel") { dismiss() }.buttonStyle(GlassButtonStyle())
+                CapsuleButton(title: "Cancel") { dismiss() }
                 Spacer()
-                Button("Update & Resume") {
+                CapsuleButton(title: "Update & Resume", prominent: true) {
                     if let url = URL(string: freshURL.trimmingCharacters(in: .whitespacesAndNewlines)),
                        let s = url.scheme?.lowercased(), s == "http" || s == "https" {
                         state.refreshExpiredLink(item.id, newURL: url)
                         dismiss()
                     }
                 }
-                .buttonStyle(GlassButtonStyle(tint: Palette.mint, isProminent: true))
                 .disabled(URL(string: freshURL.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
             }
         }
-        .padding(20)
+        .padding(22)
         .frame(width: 440)
+        .background(Theme.panel)
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -1137,26 +1105,27 @@ struct VerifyChecksumSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Verify file integrity").font(.system(size: 15, weight: .semibold))
+            Text("Verify file integrity").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
             Text("Enter a SHA-256 (64 hex chars) or MD5 (32 hex chars) hash, or leave blank to compute and copy SHA-256.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.secondaryText)
             TextField("Expected hash (optional)", text: $expected)
                 .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11.5, design: .monospaced))
+                .font(.system(size: 12, design: .monospaced))
             HStack {
-                Button("Cancel") { dismiss() }.buttonStyle(GlassButtonStyle())
+                CapsuleButton(title: "Cancel") { dismiss() }
                 Spacer()
-                Button("Verify") {
+                CapsuleButton(title: "Verify", prominent: true) {
                     let trimmed = expected.trimmingCharacters(in: .whitespacesAndNewlines)
                     state.verifyChecksum(item.id, expected: trimmed.isEmpty ? nil : trimmed)
                     dismiss()
                 }
-                .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
             }
         }
-        .padding(20)
+        .padding(22)
         .frame(width: 440)
+        .background(Theme.panel)
+        .preferredColorScheme(.dark)
         .onAppear { expected = item.expectedChecksum ?? "" }
     }
 }

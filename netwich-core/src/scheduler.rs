@@ -192,6 +192,49 @@ impl Scheduler {
             })
             .collect()
     }
+
+    /// Reconciles live adapters (e.g., when a phone USB tether attaches or disconnects)
+    /// while preserving in-flight counts, byte totals, and failure cooldowns.
+    pub fn refresh_links(&self, fresh: Vec<Link>) -> (Vec<String>, Vec<String>) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return (vec![], vec![]);
+        };
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        let keep_names: std::collections::HashSet<String> = fresh.iter().map(|l| l.name.clone()).collect();
+
+        guard.entries.retain(|entry| {
+            if keep_names.contains(&entry.link.name) {
+                true
+            } else {
+                removed.push(entry.link.name.clone());
+                false
+            }
+        });
+
+        for link in fresh {
+            if let Some(existing) = guard.entries.iter_mut().find(|e| e.link.name == link.name) {
+                existing.link.index = link.index;
+                existing.link.supports_v4 = link.supports_v4;
+                existing.link.supports_v6 = link.supports_v6;
+            } else {
+                added.push(link.name.clone());
+                guard.entries.push(Entry {
+                    link,
+                    busy: 0,
+                    failures: 0,
+                    down_until: None,
+                    bytes_rx: 0,
+                    bytes_tx: 0,
+                });
+            }
+        }
+
+        if !removed.is_empty() {
+            guard.sticky.retain(|_, (name, _)| keep_names.contains(name));
+        }
+        (added, removed)
+    }
 }
 
 pub fn sticky_key(host: &str) -> String {
@@ -270,5 +313,25 @@ mod tests {
         assert!(is_local_or_private("192.168.1.1"));
         assert!(is_local_or_private("10.0.0.1"));
         assert!(!is_local_or_private("1.1.1.1"));
+    }
+
+    #[test]
+    fn refresh_links_adds_and_removes_without_losing_stats() {
+        let sched = Scheduler::new(vec![mk("en0", 100.0)], Mode::Sticky);
+        let _ = sched.acquire("bank.example", false, &[]);
+        sched.release("en0", 4096, 1024, true);
+
+        let (added, removed) = sched.refresh_links(vec![mk("en0", 100.0), mk("rndis0", 60.0)]);
+        assert_eq!(added, vec!["rndis0"]);
+        assert!(removed.is_empty());
+
+        let stats = sched.stats();
+        let en0 = stats.iter().find(|s| s.0 == "en0").unwrap();
+        assert_eq!(en0.2, 4096);
+        assert_eq!(en0.3, 1024);
+
+        let (added2, removed2) = sched.refresh_links(vec![mk("en0", 100.0)]);
+        assert!(added2.is_empty());
+        assert_eq!(removed2, vec!["rndis0"]);
     }
 }

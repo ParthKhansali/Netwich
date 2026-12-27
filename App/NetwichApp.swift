@@ -113,6 +113,13 @@ struct NetwichApp: App {
                     .keyboardShortcut("6", modifiers: .command)
                 Button("Settings") { NotificationCenter.default.post(name: .selectTab, object: "settings") }
                     .keyboardShortcut("7", modifiers: .command)
+
+                Divider()
+
+                Button("Toggle Live Flows Panel") {
+                    NotificationCenter.default.post(name: .toggleFlowsPanel, object: nil)
+                }
+                .keyboardShortcut("l", modifiers: .command)
             }
         }
 
@@ -130,11 +137,10 @@ struct NetwichApp: App {
         .menuBarExtraStyle(.window)
 
         Settings {
-            ZStack {
-                AuroraBackdrop(isActive: state.isOn)
-                SettingsView(state: state)
-            }
-            .frame(width: 720, height: 680)
+            SettingsView(state: state)
+                .background(Theme.background)
+                .preferredColorScheme(.dark)
+                .frame(minWidth: 680, idealWidth: 740, minHeight: 500, idealHeight: 580)
         }
     }
 
@@ -173,4 +179,5 @@ extension Notification.Name {
     static let openBatchDownloadSheet = Notification.Name("dev.parth.netwich.openBatchDownload")
     static let openSetupSheet = Notification.Name("dev.parth.netwich.openSetup")
     static let selectTab = Notification.Name("dev.parth.netwich.selectTab")
+    static let toggleFlowsPanel = Notification.Name("dev.parth.netwich.toggleFlowsPanel")
 }

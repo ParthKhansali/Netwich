@@ -27,10 +27,6 @@ enum ByteFormat {
         return "\(Int(seconds) / 3600)h \((Int(seconds) % 3600) / 60)m"
     }
 
-    static func mbps(_ value: Double) -> String {
-        value >= 1 ? String(format: "%.0f Mbps", value) : "Auto"
-    }
-
     static func rtt(_ value: Double) -> String {
         guard value > 0 else { return "--" }
         return String(format: "%.0f ms", value)
@@ -40,18 +36,23 @@ enum ByteFormat {
 // MARK: - Root Shell
 
 struct RootView: View {
-    @Environment(\.colorScheme) private var scheme
     @Bindable var state: AppState
     @State private var tab: Tab = .overview
+    @State private var connectionsSubTab: ConnectionsPage.SubTab = .adapters
+    @State private var windowState = WindowState()
+    @State private var flowsOpen = false
     @State private var showNewDownload = false
     @State private var showBatchDownload = false
     @State private var showSetup = false
     @State private var isDropTargeted = false
-    @State private var snapshotScheme: ColorScheme? = nil
     @AppStorage("hasOnboarded.v3") private var hasOnboarded = false
 
     enum Tab: String, CaseIterable, Identifiable {
         case overview, connections, downloads, history, diagnostics, extensionPack, settings
+
+        static let sidebarPrimary: [Tab] = [
+            .overview, .connections, .downloads, .history, .diagnostics, .extensionPack
+        ]
 
         var id: String { rawValue }
 
@@ -67,12 +68,36 @@ struct RootView: View {
             }
         }
 
+        var shortcutHint: String {
+            switch self {
+            case .overview: return " (Cmd+1)"
+            case .connections: return " (Cmd+2)"
+            case .downloads: return " (Cmd+3)"
+            case .history: return " (Cmd+4)"
+            case .diagnostics: return " (Cmd+5)"
+            case .extensionPack: return " (Cmd+6)"
+            case .settings: return " (Cmd+7)"
+            }
+        }
+
         var icon: String {
             switch self {
-            case .overview: return "gauge.with.needle.fill"
+            case .overview: return "square.grid.2x2"
+            case .connections: return "arrow.triangle.branch"
+            case .downloads: return "arrow.down.circle"
+            case .history: return "clock"
+            case .diagnostics: return "waveform.path.ecg"
+            case .extensionPack: return "puzzlepiece.extension"
+            case .settings: return "gearshape"
+            }
+        }
+
+        var filledIcon: String {
+            switch self {
+            case .overview: return "square.grid.2x2.fill"
             case .connections: return "arrow.triangle.branch"
             case .downloads: return "arrow.down.circle.fill"
-            case .history: return "clock.arrow.circlepath"
+            case .history: return "clock.fill"
             case .diagnostics: return "waveform.path.ecg"
             case .extensionPack: return "puzzlepiece.extension.fill"
             case .settings: return "gearshape.fill"
@@ -81,88 +106,66 @@ struct RootView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            AuroraBackdrop(isActive: state.isOn)
+        GeometryReader { geometry in
+            let layout = ShellLayout(width: geometry.size.width, flowsOpen: flowsOpen)
 
-            HStack(spacing: 0) {
-                Sidebar(state: state, tab: $tab, onSetup: { showSetup = true })
-                    .frame(width: 224)
-
-                VStack(spacing: 0) {
-                    PageHeader(title: tab.title, subtitle: subtitle) { headerActions }
-                    Divider()
-                        .overlay(Palette.cardBorder(scheme, opacity: 0.08))
-                        .padding(.horizontal, 20)
-
-                    Group {
-                        switch tab {
-                        case .overview:
-                            OverviewPage(
-                                state: state,
-                                onNewDownload: { showNewDownload = true },
-                                onOpenDownloads: { withAnimation(Motion.morph) { tab = .downloads } },
-                                onOpenConnections: { withAnimation(Motion.morph) { tab = .connections } }
-                            )
-                        case .connections:
-                            ConnectionsPage(state: state)
-                        case .downloads:
-                            DownloadsPage(
-                                state: state,
-                                scope: .active,
-                                onNewDownload: { showNewDownload = true },
-                                onBatchDownload: { showBatchDownload = true }
-                            )
-                        case .history:
-                            DownloadsPage(
-                                state: state,
-                                scope: .completed,
-                                onNewDownload: { showNewDownload = true },
-                                onBatchDownload: { showBatchDownload = true }
-                            )
-                        case .diagnostics:
-                            DiagnosticsPage(state: state)
-                        case .extensionPack:
-                            ExtensionPage(state: state)
-                        case .settings:
-                            SettingsView(state: state)
-                        }
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    if layout.showsSidebar {
+                        AppSidebar(
+                            state: state,
+                            tab: $tab,
+                            flowsOpen: $flowsOpen,
+                            onSetup: { showSetup = true }
+                        )
+                        .transition(.move(edge: .leading).combined(with: .opacity))
                     }
+
+                    MainArea(
+                        state: state,
+                        window: windowState,
+                        tab: $tab,
+                        connectionsSubTab: $connectionsSubTab,
+                        flowsOpen: $flowsOpen,
+                        onNewDownload: { showNewDownload = true },
+                        onBatchDownload: { showBatchDownload = true }
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .id(tab)
-                    .transition(.opacity)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .glassSurface(cornerRadius: 22, elevated: true, strokeOpacity: 0.10)
-                .padding(.top, 10)
-                .padding(.bottom, 12)
-                .padding(.trailing, 12)
-            }
+                    .clipped()
 
-            if isDropTargeted {
-                dropOverlay
-            }
-
-            if let toast = state.toastMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Palette.readable(Palette.mint, scheme: scheme))
-                    Text(toast)
-                        .font(.system(size: 12, weight: .medium))
+                    if flowsOpen {
+                        LiveFlowsPanel(state: state) {
+                            withAnimation(Motion.panel) { flowsOpen = false }
+                        }
+                        .frame(width: layout.panelWidth)
+                        .transition(.move(edge: .trailing))
+                    }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .glassSurface(cornerRadius: 14, tint: Palette.mint, tintStrength: 0.08, elevated: true)
-                .padding(.bottom, 22)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .environment(\.showsSidebar, layout.showsSidebar)
+
+                if !layout.showsSidebar {
+                    CompactTopNav(state: state, tab: $tab, flowsOpen: $flowsOpen)
+                        .padding(.top, 5)
+                        .padding(.leading, windowState.isFullScreen ? 16 : 94)
+                        .transition(.opacity)
+                        .zIndex(2)
+                }
+
+                if isDropTargeted {
+                    dropOverlay.zIndex(4)
+                }
+
+                if !windowState.isFullScreen {
+                    TrafficLightPill(window: windowState).zIndex(3)
+                }
             }
+            .animation(Motion.panel, value: layout.showsSidebar)
         }
-        .animation(Motion.snappy, value: state.toastMessage)
-        .padding(.top, 26)
-        .background(WindowChrome())
-        .preferredColorScheme(snapshotScheme)
+        .background(Theme.background)
+        .background(WindowChrome(state: windowState))
+        .preferredColorScheme(.dark)
         .ignoresSafeArea()
-        .frame(minWidth: 1000, minHeight: 680)
+        .frame(minWidth: 680, minHeight: 540)
         .sheet(isPresented: $showNewDownload) {
             NewDownloadSheet(state: state, isPresented: $showNewDownload)
         }
@@ -193,12 +196,19 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .openSetupSheet)) { _ in
             showSetup = true
         }
+        .onReceive(NotificationCenter.default.publisher(for: .toggleFlowsPanel)) { _ in
+            withAnimation(Motion.panel) { flowsOpen.toggle() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .selectTab)) { note in
             guard let raw = note.object as? String else { return }
             if raw == "tethering" {
-                withAnimation(Motion.morph) { tab = .connections }
+                connectionsSubTab = .tethering
+                withAnimation(Motion.route) { tab = .connections }
+            } else if raw == "rules" {
+                connectionsSubTab = .rules
+                withAnimation(Motion.route) { tab = .connections }
             } else if let next = Tab(rawValue: raw) {
-                withAnimation(Motion.morph) { tab = next }
+                withAnimation(Motion.route) { tab = next }
             }
         }
         .onDrop(of: [.url, .plainText], isTargeted: $isDropTargeted) { providers in
@@ -207,7 +217,7 @@ struct RootView: View {
                     guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
                     Task { @MainActor in
                         state.addDownload(url: url)
-                        withAnimation(Motion.morph) { tab = .downloads }
+                        withAnimation(Motion.route) { tab = .downloads }
                     }
                 }
             }
@@ -215,297 +225,192 @@ struct RootView: View {
         }
     }
 
-    private var subtitle: String {
-        switch tab {
-        case .overview: return "Every connection, working as one."
-        case .connections: return "Live flows, sticky rules, and USB tethering setup."
-        case .downloads: return "Dynamic chunking with work stealing across adapters."
-        case .history: return "Completed downloads with integrity checks."
-        case .diagnostics: return "Latency, jitter, captive portals, DNS, and public IP."
-        case .extensionPack: return "Send browser downloads straight into Netwich."
-        case .settings: return "Network, DNS-over-HTTPS, speed caps, and data limits."
-        }
-    }
-
-    @ViewBuilder
-    private var headerActions: some View {
-        HStack(spacing: 8) {
-            if let port = state.browserBridgePort {
-                StatusPill(text: "Bridge \(port)", color: Palette.mint)
-            }
-            StatusPill(
-                text: state.isOn ? state.mode.shortTitle : (state.isLocalProxyRunning ? "Proxy :\(String(state.localProxyPort))" : "Offline"),
-                color: state.isOn ? Palette.accent : (state.isLocalProxyRunning ? Palette.cyan : .secondary),
-                pulsing: state.isOn
-            )
-            Button {
-                showNewDownload = true
-            } label: {
-                Label("New Download", systemImage: "plus")
-            }
-            .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
-            .help("Add a download (Cmd+N)")
-        }
-    }
-
     private var dropOverlay: some View {
         ZStack {
-            Color.black.opacity(0.32)
+            Color.black.opacity(0.68)
             VStack(spacing: 12) {
-                Image(systemName: "arrow.down.circle.dotted")
+                Image(systemName: "arrow.down.circle")
                     .font(.system(size: 40, weight: .light))
-                    .foregroundStyle(Palette.accent)
+                    .foregroundStyle(.white)
                 Text("Drop a link to download")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
                 Text("Netwich splits it across every active adapter.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryText)
             }
-            .padding(30)
-            .glassSurface(cornerRadius: 22, tint: Palette.accent, tintStrength: 0.08)
+            .padding(32)
+            .glassCard(cornerRadius: 22)
         }
         .allowsHitTesting(false)
         .transition(.opacity)
     }
 
-    /// Headless UI capture mode for verifying every tab in both Dark and Light appearance.
     private func captureSnapshots(to dir: String) async {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         guard let window = NSApplication.shared.windows.first else { return }
-        let pages: [Tab] = [.overview, .connections, .downloads, .diagnostics, .extensionPack, .settings]
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.setContentSize(NSSize(width: 1180, height: 800))
+        window.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps: true)
 
-        for targetScheme in [ColorScheme.dark, ColorScheme.light] {
-            snapshotScheme = targetScheme
-            window.appearance = NSAppearance(named: targetScheme == .dark ? .darkAqua : .aqua)
-            let suffix = targetScheme == .dark ? "dark" : "light"
-            for page in pages {
-                tab = page
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                window.displayIfNeeded()
-                guard let contentView = window.contentView else { continue }
-                if let rep = contentView.bitmapImageRepForCachingDisplay(in: contentView.bounds) {
-                    contentView.cacheDisplay(in: contentView.bounds, to: rep)
-                    if let png = rep.representation(using: .png, properties: [:]) {
-                        let out = URL(fileURLWithPath: dir).appendingPathComponent("\(page.rawValue)-\(suffix).png")
-                        try? png.write(to: out)
-                    }
+        func snap(_ name: String) async {
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            window.displayIfNeeded()
+            let out = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
+            let wid = window.windowNumber
+            if wid > 0 {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                proc.arguments = ["-x", "-o", "-l", String(wid), out.path]
+                try? proc.run()
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: out.path) {
+                    return
+                }
+            }
+            if let contentView = window.contentView,
+               let rep = contentView.bitmapImageRepForCachingDisplay(in: contentView.bounds) {
+                contentView.cacheDisplay(in: contentView.bounds, to: rep)
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: out)
                 }
             }
         }
+
+        await snap("overview")
+
+        flowsOpen = true
+        await snap("flows")
+        flowsOpen = false
+
+        tab = .connections
+        connectionsSubTab = .adapters
+        await snap("connections")
+
+        connectionsSubTab = .rules
+        await snap("rules")
+
+        connectionsSubTab = .tethering
+        await snap("tethering")
+
+        tab = .downloads
+        await snap("downloads")
+
+        tab = .history
+        await snap("history")
+
+        tab = .diagnostics
+        await snap("diagnostics")
+
+        tab = .extensionPack
+        await snap("extensionPack")
+
+        tab = .settings
+        await snap("settings")
+
+        tab = .overview
+        window.setContentSize(NSSize(width: 780, height: 700))
+        await snap("narrow")
+
         state.cleanupOnQuit()
         NSApplication.shared.terminate(nil)
     }
 }
 
-// MARK: - Sidebar
+// MARK: - Main Content Area
 
-private struct Sidebar: View {
-    @Environment(\.colorScheme) private var scheme
+private struct MainArea: View {
     @Bindable var state: AppState
+    let window: WindowState
     @Binding var tab: RootView.Tab
-    var onSetup: () -> Void
-    @Namespace private var pill
+    @Binding var connectionsSubTab: ConnectionsPage.SubTab
+    @Binding var flowsOpen: Bool
+    var onNewDownload: () -> Void
+    var onBatchDownload: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            brand
-                .padding(.horizontal, 18)
-                .padding(.top, 10)
-                .padding(.bottom, 20)
+        ZStack(alignment: .bottom) {
+            ZStack {
+                OverviewPage(
+                    state: state,
+                    window: window,
+                    onNewDownload: onNewDownload,
+                    onOpenConnections: { sub in
+                        connectionsSubTab = sub
+                        withAnimation(Motion.route) { tab = .connections }
+                    },
+                    onOpenDownloads: { withAnimation(Motion.route) { tab = .downloads } },
+                    onOpenDiagnostics: { withAnimation(Motion.route) { tab = .diagnostics } },
+                    onOpenBrowser: { withAnimation(Motion.route) { tab = .extensionPack } },
+                    onToggleFlows: { withAnimation(Motion.panel) { flowsOpen.toggle() } }
+                )
+                .opacity(tab == .overview ? 1 : 0)
+                .allowsHitTesting(tab == .overview)
+                .environment(\.isPageVisible, tab == .overview)
 
-            VStack(spacing: 2) {
-                ForEach(RootView.Tab.allCases) { item in
-                    navItem(item)
-                }
-            }
-            .padding(.horizontal, 10)
-
-            Spacer(minLength: 12)
-
-            SetupSummaryCard(state: state, action: onSetup)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
-
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(state.isOn ? Palette.readable(Palette.mint, scheme: scheme) : Color.secondary.opacity(0.45))
-                    .frame(width: 6, height: 6)
-                Text(state.isOn ? "System proxy on" : "Downloads ready")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Toggle("", isOn: Binding(
-                    get: { state.isOn },
-                    set: { newValue in Task { await state.setOn(newValue) } }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .disabled(state.phase == .activating)
-            }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 8)
-
-            HStack {
-                Text("Netwich \(BrowserBridgeServer.appVersion)")
-                    .microLabel(Color.secondary.opacity(0.6))
-                Spacer()
-                Button {
-                    state.copyProxyCommand()
-                } label: {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("Copy terminal proxy export command (Cmd+Shift+C)")
-            }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 16)
-        }
-    }
-
-    private var brand: some View {
-        HStack(spacing: 10) {
-            NetwichBrand.appIcon(size: 30)
-                .shadow(color: Palette.accent.opacity(0.32), radius: 8, y: 3)
-
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Netwich")
-                    .font(.system(size: 14, weight: .semibold))
-                Text("Stack your connections")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func badgeCount(for item: RootView.Tab) -> Int {
-        switch item {
-        case .connections: return state.activeConnectionsCount
-        case .downloads: return state.activeDownloadsCount
-        case .history: return state.completedDownloadsCount
-        case .settings: return state.setup.blockingCount
-        default: return 0
-        }
-    }
-
-    private func navItem(_ item: RootView.Tab) -> some View {
-        let selected = tab == item
-        let badge = badgeCount(for: item)
-        let accentColor = Palette.readable(Palette.accent, scheme: scheme)
-
-        return Button {
-            withAnimation(Motion.morph) { tab = item }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: item.icon)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .frame(width: 18)
-                    .foregroundStyle(selected ? accentColor : Color.secondary)
-
-                Text(item.title)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-
-                Spacer(minLength: 4)
-
-                if badge > 0 {
-                    Text("\(badge)")
-                        .font(.system(size: 10, weight: .bold))
-                        .monospacedDigit()
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(selected ? Palette.accent.opacity(0.20) : Palette.subtleTrack(scheme)))
-                        .foregroundStyle(selected ? accentColor : Color.secondary)
-                }
-            }
-            .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.68))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background {
-                if selected {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(scheme == .dark ? Color.white.opacity(0.10) : Color.white.opacity(0.75))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(Palette.cardBorder(scheme, opacity: 0.12), lineWidth: 0.7)
+                if tab != .overview {
+                    Group {
+                        switch tab {
+                        case .overview:
+                            EmptyView()
+                        case .connections:
+                            ConnectionsPage(state: state, subTab: $connectionsSubTab)
+                        case .downloads:
+                            DownloadsPage(state: state, scope: .active, onNewDownload: onNewDownload, onBatchDownload: onBatchDownload)
+                        case .history:
+                            DownloadsPage(state: state, scope: .completed, onNewDownload: onNewDownload, onBatchDownload: onBatchDownload)
+                        case .diagnostics:
+                            DiagnosticsPage(state: state)
+                        case .extensionPack:
+                            ExtensionPage(state: state)
+                        case .settings:
+                            SettingsView(state: state)
                         }
-                        .matchedGeometryEffect(id: "nav.pill", in: pill)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.background)
+                    .id(tab)
+                    .transition(.opacity)
+                    .environment(\.isPageVisible, true)
                 }
             }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
+            .animation(Motion.fade, value: tab)
 
-private struct SetupSummaryCard: View {
-    @Environment(\.colorScheme) private var scheme
-    @Bindable var state: AppState
-    var action: () -> Void
-
-    var body: some View {
-        let needsAttention = state.setup.blockingCount
-        let color = needsAttention > 0 ? Palette.amber : Palette.mint
-        let fg = Palette.readable(color, scheme: scheme)
-        Button(action: action) {
-            HStack(spacing: 9) {
-                ZStack {
-                    Circle()
-                        .fill(color.opacity(0.16))
-                        .frame(width: 26, height: 26)
-                    Image(systemName: needsAttention > 0 ? "wrench.and.screwdriver.fill" : "checkmark.shield.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(fg)
+            if let toast = state.toastMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.mint)
+                    Text(toast)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white)
                 }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(needsAttention > 0 ? "Setup check" : "All set")
-                        .font(.system(size: 11, weight: .semibold))
-                        .lineLimit(1)
-                    Text(needsAttention > 0 ? "\(needsAttention) item\(needsAttention == 1 ? "" : "s") to review" : "Ready for fast downloads")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .glassPill(tint: 0.65)
+                .padding(.bottom, 18)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let error = state.errorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.amber)
+                    Text(error)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
                 }
-
-                Spacer(minLength: 2)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .glassPill(tint: 0.65)
+                .padding(.bottom, 18)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .padding(9)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.cardFill(scheme)))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.cardBorder(scheme, opacity: 0.09), lineWidth: 0.7))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-    }
-}
-
-// MARK: - Page Header
-
-private struct PageHeader<Actions: View>: View {
-    var title: String
-    var subtitle: String
-    @ViewBuilder var actions: Actions
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 19, weight: .semibold))
-                Text(subtitle)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 12)
-            actions
-        }
-        .padding(.horizontal, 22)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
+        .animation(Motion.bar, value: state.toastMessage)
+        .animation(Motion.bar, value: state.errorMessage)
+        .background(Theme.background)
     }
 }
 
@@ -513,603 +418,880 @@ private struct PageHeader<Actions: View>: View {
 
 private struct OverviewPage: View {
     @Bindable var state: AppState
+    let window: WindowState
     var onNewDownload: () -> Void
+    var onOpenConnections: (ConnectionsPage.SubTab) -> Void
     var onOpenDownloads: () -> Void
-    var onOpenConnections: () -> Void
-    @State private var appeared = false
+    var onOpenDiagnostics: () -> Void
+    var onOpenBrowser: () -> Void
+    var onToggleFlows: () -> Void
+
+    @Environment(\.isPageVisible) private var isPageVisible
+    @Environment(\.showsSidebar) private var showsSidebar
+    @AppStorage("animatedBackgrounds") private var animated = true
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 12) {
-                HeroPanel(state: state)
-                    .appear(0, appeared)
-                MetricStrip(state: state)
-                    .appear(1, appeared)
-                AdaptersCard(state: state, onOpenConnections: onOpenConnections)
-                    .appear(2, appeared)
-                BenchmarkCard(state: state)
-                    .appear(3, appeared)
-                if state.activeDownloadsCount > 0 {
-                    ActiveDownloadsCard(state: state, onOpenDownloads: onOpenDownloads)
-                        .appear(4, appeared)
-                } else {
-                    QuickStartCard(state: state, onNewDownload: onNewDownload)
-                        .appear(4, appeared)
+        GeometryReader { geo in
+            let isCompact = geo.size.width < 920
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 26) {
+                    OverviewHero(
+                        state: state,
+                        animate: animated && isPageVisible && window.isVisible && (state.isOn || state.activeDownloadsCount > 0),
+                        showsSidebar: showsSidebar,
+                        isCompact: isCompact,
+                        onNewDownload: onNewDownload,
+                        onOpenBrowser: onOpenBrowser,
+                        onToggleFlows: onToggleFlows
+                    )
+
+                    ConnectionsOverviewSection(
+                        state: state,
+                        isCompact: isCompact,
+                        onOpenAdapters: { onOpenConnections(.adapters) },
+                        onOpenTethering: { onOpenConnections(.tethering) }
+                    )
+                    .padding(.horizontal, Theme.gutter)
+
+                    RoutingModesSection(state: state, isCompact: isCompact)
+                        .padding(.horizontal, Theme.gutter)
+
+                    if state.activeDownloadsCount > 0 {
+                        OverviewDownloadsList(state: state, onOpenDownloads: onOpenDownloads)
+                            .padding(.horizontal, Theme.gutter)
+                    }
+
+                    OverviewToolsSection(
+                        state: state,
+                        isCompact: isCompact,
+                        onOpenDiagnostics: onOpenDiagnostics,
+                        onOpenBrowser: onOpenBrowser
+                    )
+                    .padding(.horizontal, Theme.gutter)
                 }
+                .padding(.bottom, Theme.bottomRoom)
             }
-            .padding(20)
-            .frame(maxWidth: 980)
-            .frame(maxWidth: .infinity)
-        }
-        .onAppear {
-            withAnimation(Motion.gentle) { appeared = true }
+            .scrollIndicators(.never)
+            .ignoresSafeArea()
         }
     }
 }
 
-private struct HeroPanel: View {
-    @Environment(\.colorScheme) private var scheme
+private struct OverviewHero: View {
     @Bindable var state: AppState
-    @Namespace private var modePill
+    let animate: Bool
+    let showsSidebar: Bool
+    let isCompact: Bool
+    var onNewDownload: () -> Void
+    var onOpenBrowser: () -> Void
+    var onToggleFlows: () -> Void
+
+    private var heroPalette: AmbientPalette {
+        AmbientPalette.heroBackdrop(
+            mode: state.mode,
+            isActive: state.isOn || state.activeDownloadsCount > 0,
+            hasError: state.errorMessage != nil
+        )
+    }
 
     var body: some View {
-        VStack(spacing: 14) {
-            HStack(alignment: .top, spacing: 18) {
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 7) {
-                        StatusPill(
-                            text: state.isOn ? "Aggregating" : "Zero-Admin Ready",
-                            color: state.isOn ? Palette.mint : Palette.cyan,
-                            pulsing: state.isOn
-                        )
-                        StatusPill(text: "\(state.enabledLinkCount) link\(state.enabledLinkCount == 1 ? "" : "s")", color: Palette.accent)
-                        if state.dnsProvider != .system {
-                            StatusPill(text: "DoH \(state.dnsProvider.shortTitle)", color: Palette.violet, showsDot: false)
-                        }
-                    }
+        ZStack(alignment: .topLeading) {
+            AmbientBackdrop(palette: heroPalette, animate: animate)
+                .id(heroPalette)
+                .transition(.opacity)
+                .animation(.easeInOut(duration: 0.9), value: heroPalette)
 
-                    Text(ByteFormat.rate(state.currentDownloadSpeedBytesPerSec))
-                        .font(.system(size: 38, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.28), location: 0),
+                    .init(color: .clear, location: 0.25),
+                    .init(color: .black.opacity(0.55), location: 0.72),
+                    .init(color: .black, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
 
-                    Text(subtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 4)
-
-                PowerControl(state: state)
-            }
-
-            // One-click routing mode bar
-            HStack(spacing: 4) {
-                ForEach(AggregationMode.allCases) { item in
-                    let active = state.mode == item
-                    Button {
-                        withAnimation(Motion.snappy) { state.mode = item }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: item.symbolName)
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(item.title)
-                                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                        }
-                        .foregroundStyle(active ? Color.primary : Color.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5.5)
-                        .frame(maxWidth: .infinity)
-                        .background {
-                            if active {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(scheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.92))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .strokeBorder(Palette.cardBorder(scheme, opacity: 0.14), lineWidth: 0.7)
-                                    }
-                                    .matchedGeometryEffect(id: "mode.pill", in: modePill)
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(spacing: 8) {
+                    Spacer()
+                    if showsSidebar {
+                        if let port = state.browserBridgePort {
+                            statusPillButton(text: "Bridge :\(String(port))", color: Palette.mint, pulsing: false, help: "Open Browser Extension settings") {
+                                onOpenBrowser()
                             }
                         }
-                        .contentShape(Rectangle())
+                        statusPillButton(
+                            text: state.isLocalProxyRunning ? "Proxy :\(String(state.localProxyPort))" : "Proxy Off",
+                            color: state.isOn ? Palette.mint : (state.isLocalProxyRunning ? Palette.cyan : Theme.secondaryText),
+                            pulsing: state.isOn,
+                            help: "Copy terminal proxy export command"
+                        ) {
+                            state.copyProxyCommand()
+                        }
+                        statusPillButton(
+                            text: "\(state.activeFlows.count) Flows",
+                            color: state.activeFlows.isEmpty ? Theme.secondaryText : Palette.accent,
+                            pulsing: !state.activeFlows.isEmpty,
+                            help: "Toggle Live Flows panel (Cmd+L)",
+                            action: onToggleFlows
+                        )
+                    } else {
+                        statusPillButton(
+                            text: "Proxy :\(String(state.localProxyPort))",
+                            color: state.isOn ? Palette.mint : Palette.cyan,
+                            pulsing: state.isOn,
+                            help: "Copy terminal proxy export command"
+                        ) {
+                            state.copyProxyCommand()
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .help(item.detail)
+                }
+                .padding(.top, showsSidebar ? 7 : 5)
+                .padding(.trailing, 18)
+                .padding(.leading, Theme.gutter)
+
+                if isCompact {
+                    VStack(alignment: .leading, spacing: 18) {
+                        heroIdentity
+                        HeroTelemetryCard(state: state)
+                    }
+                    .padding(.horizontal, Theme.gutter)
+                    .padding(.bottom, 18)
+                } else {
+                    HStack(alignment: .bottom, spacing: 24) {
+                        heroIdentity
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        HeroTelemetryCard(state: state)
+                            .frame(width: 368)
+                    }
+                    .padding(.horizontal, Theme.gutter)
+                    .padding(.bottom, 18)
                 }
             }
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.cardFill(scheme)))
+            .padding(.top, showsSidebar ? 0 : 0)
+        }
+        .clipped()
+    }
+
+    private var heroIdentity: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                LiveDot(color: state.isOn ? Palette.mint : Palette.accent, size: 6.5, pulsing: state.isOn)
+                Text("MULTI-LINK AGGREGATOR · \(state.mode.title.uppercased())")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(1.6)
+                    .foregroundStyle(.white.opacity(0.72))
+            }
+            .padding(.bottom, 10)
+
+            Text(primaryHeadline)
+                .font(.system(size: isCompact ? 30 : 38, weight: .bold))
+                .tracking(-0.9)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+
+            Text(subtitleLine)
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.68))
+                .lineLimit(2)
+                .padding(.top, 6)
+
+            HStack(spacing: 10) {
+                CapsuleButton(
+                    title: state.isOn ? "Stop Stacking" : "Start Stacking",
+                    leadingImage: state.isOn ? "stop.fill" : "bolt.fill",
+                    prominent: true
+                ) {
+                    Task { await state.setOn(!state.isOn) }
+                }
+                .disabled(state.phase == .activating)
+
+                CapsuleButton(
+                    title: "New Download",
+                    leadingImage: "plus",
+                    action: onNewDownload
+                )
+
+                CapsuleButton(
+                    title: "Copy Proxy",
+                    leadingImage: "terminal"
+                ) {
+                    state.copyProxyCommand()
+                }
+            }
+            .padding(.top, 18)
+        }
+    }
+
+    private func statusPillButton(text: String, color: Color, pulsing: Bool, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                LiveDot(color: color, size: 5.5, pulsing: pulsing)
+                Text(text.uppercased())
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.white.opacity(0.92))
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 26)
+            .glassPill(tint: 0.40)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle(scale: 0.95))
+        .help(help)
+    }
+
+    private var primaryHeadline: String {
+        if state.currentDownloadSpeedBytesPerSec > 10_000 {
+            return ByteFormat.rate(state.currentDownloadSpeedBytesPerSec)
+        }
+        if state.isOn {
+            return "Stacking active"
+        }
+        return "Combine your links"
+    }
+
+    private var subtitleLine: String {
+        let linkWord = state.enabledLinkCount == 1 ? "adapter" : "adapters"
+        if state.activeDownloadsCount > 0 {
+            return "\(state.activeDownloadsCount) active download\(state.activeDownloadsCount == 1 ? "" : "s") across \(state.enabledLinkCount) \(linkWord) · \(ByteFormat.size(Int64(state.totalBytesRoutedToday))) today"
+        }
+        if state.isOn {
+            return "\(state.enabledLinkCount) \(linkWord) active · Local proxy on 127.0.0.1:\(String(state.localProxyPort)) · \(ByteFormat.size(Int64(state.totalBytesRoutedToday))) today"
+        }
+        return "\(state.enabledLinkCount) \(linkWord) ready · Zero-admin downloads & SOCKS5/HTTP proxy on 127.0.0.1:\(String(state.localProxyPort))"
+    }
+}
+
+private struct HeroTelemetryCard: View {
+    @Bindable var state: AppState
+
+    private var isLive: Bool {
+        state.currentDownloadSpeedBytesPerSec > 1000 || state.currentUploadSpeedBytesPerSec > 1000
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                Text("THROUGHPUT · 60S")
+                    .microLabel(.white.opacity(0.60))
+                Spacer()
+                HStack(spacing: 5) {
+                    LiveDot(color: isLive ? Palette.mint : Theme.tertiaryText, size: 5.5, pulsing: isLive)
+                    Text(isLive ? "LIVE" : "IDLE")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(isLive ? Palette.mint : Theme.secondaryText)
+                }
+            }
+
+            HStack(spacing: 18) {
+                telemetryValue("Down", ByteFormat.rate(state.currentDownloadSpeedBytesPerSec), .white)
+                telemetryValue("Up", ByteFormat.rate(state.currentUploadSpeedBytesPerSec), Palette.mint)
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("PEAK").microLabel(.white.opacity(0.45))
+                    Text(ByteFormat.rate(state.peakSpeedBytesPerSec))
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            }
 
             Sparkline(
                 values: state.speedHistory,
                 secondary: state.uploadHistory,
-                tint: Palette.accent,
-                secondaryTint: Palette.mint
+                tint: .white,
+                secondaryTint: Palette.mint,
+                lineWidth: 1.8,
+                fills: true,
+                showsGrid: true
             )
             .frame(height: 68)
-            .overlay {
-                if state.speedHistory.allSatisfy({ $0 <= 1 }) {
-                    Text("Live throughput appears as traffic flows")
-                        .microLabel(Color.secondary.opacity(0.55))
-                }
-            }
 
-            HStack(spacing: 14) {
-                legend(color: Palette.accent, text: "Download")
-                legend(color: Palette.mint, text: "Upload")
-                if state.peakSpeedBytesPerSec > 1000 {
-                    Text("Peak \(ByteFormat.rate(state.peakSpeedBytesPerSec))")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text("last 60 seconds")
-                    .microLabel(Color.secondary.opacity(0.7))
-            }
-        }
-        .padding(18)
-        .glassSurface(cornerRadius: 20, tint: Palette.accent, tintStrength: state.isOn ? 0.055 : 0)
-    }
-
-    private var subtitle: String {
-        if case .activating = state.phase { return "Updating macOS network settings..." }
-        return state.mode.detail
-    }
-
-    private func legend(color: Color, text: String) -> some View {
-        HStack(spacing: 5) {
-            Capsule().fill(color).frame(width: 12, height: 2.5)
-            Text(text).font(.system(size: 10.5)).foregroundStyle(.secondary)
-        }
-    }
-}
-
-private struct PowerControl: View {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Bindable var state: AppState
-    @State private var spin = false
-
-    var body: some View {
-        Button {
-            Task { await state.setOn(!state.isOn) }
-        } label: {
-            ZStack {
-                Circle().fill(scheme == .dark ? Color(red: 0.10, green: 0.12, blue: 0.19) : Color.white)
-
-                Circle()
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: state.isOn
-                                ? [Palette.accent, Palette.mint.opacity(0.7)]
-                                : [Palette.cardBorder(scheme, opacity: 0.22), Palette.cardBorder(scheme, opacity: 0.08)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.2
-                    )
-
-                if state.isOn && !reduceMotion {
-                    Circle()
-                        .trim(from: 0, to: 0.18)
-                        .stroke(Palette.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                        .rotationEffect(.degrees(spin ? 360 : 0))
-                        .animation(.linear(duration: 6).repeatForever(autoreverses: false), value: spin)
-                        .padding(7)
-                }
-
-                if state.phase == .activating {
-                    ProgressView().controlSize(.small)
+            HStack(spacing: 10) {
+                if state.linkRows.isEmpty {
+                    Text("No network adapters detected")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondaryText)
                 } else {
-                    Image(systemName: state.isOn ? "pause.fill" : "power")
-                        .font(.system(size: 21, weight: .semibold))
-                        .foregroundStyle(state.isOn ? Palette.readable(Palette.accent, scheme: scheme) : Color.primary.opacity(0.8))
-                }
-            }
-            .frame(width: 82, height: 82)
-            .shadow(color: state.isOn ? Palette.accent.opacity(0.30) : Color.black.opacity(scheme == .dark ? 0.15 : 0.06), radius: 9, y: 3)
-            .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(state.phase == .activating)
-        .help(state.isOn ? "Pause system-wide aggregation (Cmd+Shift+A)" : "Enable system-wide aggregation (Cmd+Shift+A)")
-        .onAppear { spin = true }
-    }
-}
-
-private struct MetricStrip: View {
-    @Environment(\.colorScheme) private var scheme
-    @Bindable var state: AppState
-
-    var body: some View {
-        HStack(spacing: 0) {
-            MetricBlock(
-                label: "Download",
-                value: ByteFormat.rate(state.currentDownloadSpeedBytesPerSec),
-                caption: "live",
-                icon: "arrow.down",
-                tint: Palette.accent
-            )
-            divider
-            MetricBlock(
-                label: "Upload",
-                value: ByteFormat.rate(state.currentUploadSpeedBytesPerSec),
-                caption: "live",
-                icon: "arrow.up",
-                tint: Palette.mint
-            )
-            divider
-            MetricBlock(
-                label: "Sockets",
-                value: "\(state.activeConnectionsCount)",
-                caption: state.blockedConnectionsCount > 0 ? "\(state.blockedConnectionsCount) blocked" : "open flows",
-                icon: "point.3.filled.connected.trianglepath.dotted",
-                tint: Palette.violet
-            )
-            divider
-            MetricBlock(
-                label: "Today",
-                value: ByteFormat.size(Int64(state.totalBytesRoutedToday)),
-                caption: state.meteredLinkCount > 0 ? "\(state.meteredLinkCount) metered" : "routed",
-                icon: "calendar",
-                tint: Palette.cyan
-            )
-        }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 18)
-        .glassSurface(cornerRadius: 16, elevated: false)
-    }
-
-    private var divider: some View {
-        Rectangle()
-            .fill(Palette.cardBorder(scheme, opacity: 0.08))
-            .frame(width: 1, height: 34)
-            .padding(.horizontal, 14)
-    }
-}
-
-// MARK: - Adapters
-
-private struct AdaptersCard: View {
-    @Bindable var state: AppState
-    var onOpenConnections: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            CardHeader(
-                title: "Connections",
-                subtitle: "Real-time throughput, latency, role, and daily data caps",
-                icon: "network"
-            ) {
-                HStack(spacing: 6) {
-                    if state.enabledLinkCount > 1 {
-                        StatusPill(text: "\(state.enabledLinkCount) stacked", color: Palette.mint)
-                    } else {
-                        Button("Add phone tether") { onOpenConnections() }
-                            .buttonStyle(GlassButtonStyle(tint: Palette.amber))
+                    ForEach(state.linkRows.prefix(3)) { link in
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(link.enabled ? Palette.forKind(link.kind) : Theme.tertiaryText)
+                                .frame(width: 6, height: 6)
+                            Text(link.displayName)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(link.enabled ? 0.88 : 0.45))
+                            Text(ByteFormat.rate(link.downBytesPerSecond))
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(Theme.secondaryText)
+                        }
                     }
                 }
-            }
-
-            if state.linkRows.isEmpty {
-                HStack(spacing: 12) {
-                    Image(systemName: "wifi.slash")
-                        .font(.system(size: 20, weight: .light))
-                        .foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("No connections found").font(.system(size: 12.5, weight: .semibold))
-                        Text("Join Wi-Fi, plug in Ethernet, or enable USB tethering on your phone.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding(14)
-            } else {
-                VStack(spacing: 7) {
-                    ForEach(state.linkRows) { link in
-                        AdapterRow(state: state, link: link)
-                    }
-                }
+                Spacer(minLength: 0)
+                Text(ByteFormat.size(Int64(state.totalBytesRoutedToday)))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(Theme.tertiaryText)
             }
         }
         .padding(16)
-        .glassSurface(cornerRadius: 18)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.black.opacity(0.48))
+        )
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .opacity(0.45)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.11), lineWidth: 0.75)
+        )
+    }
+
+    private func telemetryValue(_ label: String, _ value: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label.uppercased()).microLabel(.white.opacity(0.45))
+            Text(value)
+                .font(.system(size: 14, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(color)
+                .lineLimit(1)
+        }
     }
 }
 
-private struct AdapterRow: View {
-    @Environment(\.colorScheme) private var scheme
+// MARK: - Overview Connections Grid
+
+private struct ConnectionsOverviewSection: View {
     @Bindable var state: AppState
-    var link: LinkRow
+    let isCompact: Bool
+    var onOpenAdapters: () -> Void
+    var onOpenTethering: () -> Void
 
     var body: some View {
-        let tint = Palette.forKind(link.kind)
-        let readableTint = Palette.readable(tint, scheme: scheme)
-        let totalSpeed = max(1, state.linkRows.reduce(0.0) { $0 + $1.downBytesPerSecond })
-        let share = link.downBytesPerSecond / totalSpeed
+        let columns = isCompact
+            ? [GridItem(.flexible())]
+            : [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
-        VStack(spacing: 7) {
-            HStack(spacing: 11) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(tint.opacity(link.enabled ? 0.15 : 0.06))
-                        .frame(width: 32, height: 32)
-                    Image(systemName: link.kind.symbolName)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(link.enabled ? readableTint : Color.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                SectionHeader(title: "Connections", action: onOpenAdapters)
+                Text("\(state.enabledLinkCount) active")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.tertiaryText)
+                    .padding(.leading, 4)
+                Spacer()
+                Button(action: onOpenTethering) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "cable.connector").font(.system(size: 10.5))
+                        Text("USB Tether Guide")
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.68))
+                }
+                .buttonStyle(.plain)
+            }
+
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(state.linkRows) { link in
+                    OverviewAdapterCard(state: state, link: link)
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
+                if state.linkRows.count < 2 {
+                    AddSecondLinkCard(state: state, action: onOpenTethering)
+                }
+            }
+        }
+    }
+}
+
+private struct OverviewAdapterCard: View {
+    @Bindable var state: AppState
+    let link: LinkRow
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                LinkIconBadge(kind: link.kind, isEnabled: link.enabled, isLive: link.isLive, size: 36)
+
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(link.displayName)
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text(link.subtitle)
-                            .microLabel(Color.secondary.opacity(0.8))
-                        StatusPill(text: link.healthLabel, color: healthColor)
-                        if link.isMetered {
-                            StatusPill(text: link.dailyCapMB > 0 ? "Cap \(link.dailyCapMB)MB" : "Metered", color: Palette.amber, showsDot: false)
-                        }
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(link.name.uppercased())
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Theme.tertiaryText)
                     }
-
-                    HStack(spacing: 8) {
-                        MeterBar(fraction: share, tint: tint, height: 3.5)
-                            .frame(width: 96)
-                        Text(ByteFormat.rate(link.downBytesPerSecond))
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        Text("RTT \(ByteFormat.rtt(link.rttMs))")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text(link.healthLabel)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(link.isCapped ? Palette.rose : (link.isLive ? Palette.mint : Theme.secondaryText))
+                        Text("·")
+                            .foregroundStyle(Theme.tertiaryText)
+                        Text(link.role.title)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.secondaryText)
                     }
                 }
 
                 Spacer(minLength: 6)
 
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(ByteFormat.size(Int64(link.todayBytes)))
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                    Text("\(link.flows) flow\(link.flows == 1 ? "" : "s")")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary.opacity(0.75))
-                }
-                .frame(width: 74, alignment: .trailing)
-
-                Menu {
-                    ForEach(LinkRole.allCases) { r in
-                        Button {
-                            state.setRole(link.id, r)
-                        } label: {
-                            if link.role == r {
-                                Label("\(r.title) - \(r.summary)", systemImage: "checkmark")
-                            } else {
-                                Text("\(r.title) - \(r.summary)")
-                            }
-                        }
-                    }
-                } label: {
-                    Text(link.role.title)
-                        .font(.system(size: 10, weight: .semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Palette.subtleTrack(scheme)))
-                        .foregroundStyle(.secondary)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Role in Failover and Stack modes")
-
-                Menu {
-                    Button("Automatic (measured)") { state.setWeight(link.id, mbps: nil) }
-                    Divider()
-                    Button("Priority (100 Mbps)") { state.setWeight(link.id, mbps: 100) }
-                    Button("Balanced (50 Mbps)") { state.setWeight(link.id, mbps: 50) }
-                    Button("Light (10 Mbps)") { state.setWeight(link.id, mbps: 10) }
-                } label: {
-                    Text(state.manualWeights[link.name] != nil ? "\(Int(state.manualWeights[link.name] ?? 0))M" : "Auto")
-                        .font(.system(size: 10, weight: .semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Palette.subtleTrack(scheme)))
-                        .foregroundStyle(.secondary)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Scheduling weight for this adapter")
-
-                Toggle("", isOn: Binding(
-                    get: { link.enabled },
-                    set: { state.setLink(link.id, enabled: $0) }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+                Toggle("", isOn: Binding(get: { link.enabled }, set: { state.setLink(link.id, enabled: $0) }))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .help(link.enabled ? "Disable \(link.displayName)" : "Enable \(link.displayName)")
             }
 
-            if let capFrac = link.capFraction {
-                HStack(spacing: 8) {
-                    Text("Daily cap")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    MeterBar(fraction: capFrac, tint: capFrac >= 0.9 ? Palette.rose : Palette.amber, height: 4)
-                    Text("\(Int(capFrac * 100))%")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(capFrac >= 0.9 ? Palette.readable(Palette.rose, scheme: scheme) : .secondary)
-                }
+            HStack(spacing: 0) {
+                stat("Down", link.enabled ? ByteFormat.rate(link.downBytesPerSecond) : "Off")
+                stat("Latency", ByteFormat.rtt(link.rttMs))
+                stat("Today", ByteFormat.size(Int64(link.todayBytes)))
             }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.cardFill(scheme)))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(link.enabled ? tint.opacity(0.20) : Palette.cardBorder(scheme, opacity: 0.06), lineWidth: 0.75)
-        )
-        .opacity(link.enabled ? 1 : 0.62)
-    }
 
-    private var healthColor: Color {
-        if !link.enabled || link.role == .disabled { return .secondary }
-        if link.isCapped { return Palette.rose }
-        switch link.tier {
-        case .up: return link.role == .backup ? Palette.amber : (link.isLive ? Palette.mint : Palette.accent)
-        case .degraded: return Palette.amber
-        case .down: return Palette.rose
-        }
-    }
-}
-
-// MARK: - Benchmark
-
-private struct BenchmarkCard: View {
-    @Environment(\.colorScheme) private var scheme
-    @Bindable var state: AppState
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            CardHeader(
-                title: "Speed check",
-                subtitle: "Compares your fastest single link with all links combined",
-                icon: "speedometer"
-            ) {
-                if case .completed(let result) = state.benchmarkPhase {
-                    StatusPill(
-                        text: result.isAccelerated ? "+\(Int(result.speedGainPercent))%" : "measured",
-                        color: result.isAccelerated ? Palette.mint : .secondary
+            if link.isMetered, let fraction = link.capFraction {
+                VStack(alignment: .leading, spacing: 4) {
+                    MeterBar(
+                        fraction: fraction,
+                        tint: fraction >= 1.0 ? Palette.rose : (fraction >= 0.8 ? Palette.amber : Palette.mint),
+                        height: 3.5
                     )
-                }
-            }
-
-            switch state.benchmarkPhase {
-            case .idle:
-                HStack(spacing: 12) {
-                    Text("Downloads ~8 MB per adapter (uses mobile data on a tether). Single-tab web tests only use one TCP flow; parallel downloads stack both.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Button("Run test") {
-                        Task { await state.runBenchmark() }
-                    }
-                    .buttonStyle(GlassButtonStyle(tint: Palette.accent))
-                }
-            case .running(let stage, let progress, _):
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(stage).font(.system(size: 11.5, weight: .medium))
-                    ProgressView(value: max(0.02, progress))
-                        .progressViewStyle(.linear)
-                        .tint(Palette.accent)
-                }
-            case .completed(let result):
-                VStack(alignment: .leading, spacing: 9) {
-                    bar(label: "Best single link", value: result.bestSingleSpeed, peak: peak(result), tint: Palette.cyan, emphasized: false)
-                    bar(label: "Combined total", value: result.combinedSpeed, peak: peak(result), tint: Palette.mint, emphasized: true)
-                    HStack {
-                        Text(result.isAccelerated
-                             ? "Stacking added \(Int(result.speedGainPercent))% over your fastest single connection."
-                             : "Links measured cleanly. Real speedup depends on server per-connection limits.")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Test again") {
-                            state.resetBenchmark()
-                            Task { await state.runBenchmark() }
-                        }
-                        .buttonStyle(GlassButtonStyle(tint: Palette.accent))
-                    }
-                }
-            case .failed(let message):
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Palette.readable(Palette.amber, scheme: scheme))
-                    Text(message).font(.system(size: 11)).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Dismiss") { state.resetBenchmark() }
-                        .buttonStyle(GlassButtonStyle())
+                    Text("Daily cap: \(Int(fraction * 100))% of \(link.dailyCapMB) MB")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(Theme.tertiaryText)
                 }
             }
         }
         .padding(16)
-        .glassSurface(cornerRadius: 18)
+        .darkPanel(cornerRadius: 15, strokeOpacity: isHovered ? 0.14 : 0.08)
+        .opacity(link.enabled ? 1 : 0.65)
+        .onHover { isHovered = $0 }
+        .animation(Motion.fade, value: isHovered)
     }
 
-    private func peak(_ result: BenchmarkResult) -> Double {
-        max(1, result.combinedSpeed, result.bestSingleSpeed)
+    private func stat(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label.uppercased()).microLabel()
+            Text(value)
+                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct AddSecondLinkCard: View {
+    @Bindable var state: AppState
+    let action: () -> Void
+    @State private var isHovered = false
+
+    private var dotColor: Color {
+        switch state.tetherState {
+        case .connected: return Palette.mint
+        case .watching: return Palette.accent
+        case .detecting, .connecting: return Palette.cyan
+        case .needsPermission, .error: return Palette.amber
+        case .disabled, .unavailable: return Theme.tertiaryText
+        }
     }
 
-    private func bar(label: String, value: Double, peak: Double, tint: Color, emphasized: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(label)
-                    .font(.system(size: 10.5, weight: emphasized ? .semibold : .regular))
-                    .foregroundStyle(emphasized ? Color.primary : Color.secondary)
-                Spacer()
-                Text(value > 0 ? ByteFormat.rate(value) : "not reached")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(value > 0 ? Palette.readable(tint, scheme: scheme) : Color.secondary)
+    private var titleText: String {
+        switch state.tetherState {
+        case .watching: return "USB Auto-Tether ready"
+        case .detecting: return "Checking USB device..."
+        case .connecting: return "Connecting phone tether..."
+        case .connected(_, let ip, _, _): return "USB Tether live (\(ip))"
+        case .needsPermission: return "USB Auto-Tether needs setup"
+        case .error: return "Check phone cable"
+        case .disabled: return "USB Auto-Tether paused"
+        case .unavailable: return "Add a second connection"
+        }
+    }
+
+    private var subtitleText: String {
+        switch state.tetherState {
+        case .watching:
+            return "Plug in your phone over USB to connect automatically and stack with Wi-Fi. Zero idle CPU."
+        case .detecting:
+            return "USB change detected via IOKit. Checking for an RNDIS tethering device."
+        case .connecting(let detail):
+            return detail
+        case .connected(_, _, let router, _):
+            return "Gateway \(router). Combining bandwidth automatically."
+        case .needsPermission:
+            return "One-time passwordless sudoers setup enables automatic Android USB tethering."
+        case .error(let message):
+            return message
+        case .disabled:
+            return "Turn Auto-Tether back on in USB Tethering to auto-connect on cable plug-in."
+        case .unavailable:
+            return "Plug in iPhone USB (native) or install tetherkit-cli for automatic Android USB tethering."
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(dotColor.opacity(isHovered ? 0.18 : 0.12))
+                        .frame(width: 36, height: 36)
+                    if state.tetherState.isBusy {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "cable.connector")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(dotColor)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(titleText)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        LiveDot(
+                            color: dotColor,
+                            size: 5.5,
+                            pulsing: state.tetherState.isBusy || state.tetherState.isConnected
+                        )
+                    }
+                    Text(subtitleText)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Theme.tertiaryText)
+                    .offset(x: isHovered ? 2 : 0)
             }
-            MeterBar(fraction: value / peak, tint: tint, height: emphasized ? 6 : 4)
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(isHovered ? Theme.elevated : Theme.panel.opacity(0.75))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(Color.white.opacity(isHovered ? 0.24 : 0.12), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        }
+        .buttonStyle(PressableStyle(scale: 0.99))
+        .onHover { isHovered = $0 }
+        .animation(Motion.hover, value: isHovered)
+    }
+}
+
+// MARK: - Routing Modes Grid (All 4 Visible Side-by-Side)
+
+private struct RoutingModesSection: View {
+    @Bindable var state: AppState
+    let isCompact: Bool
+
+    var body: some View {
+        let columns = isCompact
+            ? [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+            : [
+                GridItem(.flexible(), spacing: 12),
+                GridItem(.flexible(), spacing: 12),
+                GridItem(.flexible(), spacing: 12),
+                GridItem(.flexible(), spacing: 12)
+            ]
+
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("ROUTING MODE")
+                    .microLabel()
+                Text("Choose how traffic is split across your links")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(AggregationMode.allCases) { item in
+                    ModeTile(mode: item, isSelected: state.mode == item) {
+                        withAnimation(Motion.snappy) { state.mode = item }
+                    }
+                }
+            }
         }
     }
 }
 
-private struct ActiveDownloadsCard: View {
+private struct ModeTile: View {
+    let mode: AggregationMode
+    let isSelected: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: mode.symbolName)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(isSelected ? Color.black : .white)
+                    Spacer()
+                    if isSelected {
+                        Text("ACTIVE")
+                            .font(.system(size: 9, weight: .bold))
+                            .tracking(0.8)
+                            .foregroundStyle(.black.opacity(0.60))
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Text(mode.title)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(isSelected ? Color.black : .white)
+                Text(mode.detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(isSelected ? Color.black.opacity(0.68) : Theme.secondaryText)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 114, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(isSelected ? Color(white: 0.93) : (isHovered ? Theme.surface : Theme.panel))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.white.opacity(isSelected ? 0 : (isHovered ? 0.14 : 0.08)), lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PressableStyle(scale: 0.98))
+        .onHover { isHovered = $0 }
+        .animation(Motion.hover, value: isHovered)
+    }
+}
+
+// MARK: - Overview Active Downloads & Tools
+
+private struct OverviewDownloadsList: View {
     @Bindable var state: AppState
     var onOpenDownloads: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            CardHeader(title: "In progress", subtitle: nil, icon: "arrow.down.circle") {
-                Button("See all", action: onOpenDownloads)
-                    .buttonStyle(GlassButtonStyle())
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "In Progress", action: onOpenDownloads)
+
+            VStack(spacing: 4) {
+                ForEach(state.downloads.filter { $0.status != .completed }.prefix(4)) { item in
+                    DownloadListRow(state: state, item: item)
+                }
             }
-            ForEach(state.downloads.filter { $0.status != .completed }.prefix(3)) { item in
-                DownloadCard(state: state, item: item)
-            }
+            .padding(6)
+            .darkPanel(cornerRadius: 14)
         }
-        .padding(16)
-        .glassSurface(cornerRadius: 18)
     }
 }
 
-private struct QuickStartCard: View {
-    @Environment(\.colorScheme) private var scheme
+private struct DownloadListRow: View {
     @Bindable var state: AppState
-    var onNewDownload: () -> Void
+    let item: DownloadItem
+    @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 16) {
-            ZStack {
-                Circle()
-                    .fill(Palette.accent.opacity(0.14))
-                    .frame(width: 44, height: 44)
-                Image(systemName: "bolt.horizontal.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Palette.readable(Palette.accent, scheme: scheme))
-            }
+        HStack(spacing: 12) {
+            FileGlyph(filename: item.filename, isActive: item.status == .downloading)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Ready for high-speed downloads")
-                    .font(.system(size: 13, weight: .semibold))
-                Text("Multi-link chunking works with zero admin prompts. Paste a link, drop one here, or send it from your browser.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(item.filename)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(ByteFormat.rate(item.speedBytesPerSec))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Theme.secondaryText)
+                    Text("\(Int(item.progress * 100))%")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, alignment: .trailing)
+                }
+                MeterBar(fraction: item.progress, tint: .white, height: 3.5, animated: item.status == .downloading)
             }
-
-            Spacer(minLength: 8)
-
-            Button {
-                onNewDownload()
-            } label: {
-                Label("New Download", systemImage: "plus")
-            }
-            .buttonStyle(GlassButtonStyle(tint: Palette.accent, isProminent: true))
         }
-        .padding(16)
-        .glassSurface(cornerRadius: 18, elevated: false)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isHovered ? Theme.hover : .clear))
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct OverviewToolsSection: View {
+    @Bindable var state: AppState
+    let isCompact: Bool
+    var onOpenDiagnostics: () -> Void
+    var onOpenBrowser: () -> Void
+
+    var body: some View {
+        let columns = isCompact
+            ? [GridItem(.flexible())]
+            : [
+                GridItem(.flexible(), spacing: 12),
+                GridItem(.flexible(), spacing: 12),
+                GridItem(.flexible(), spacing: 12)
+            ]
+
+        VStack(alignment: .leading, spacing: 12) {
+            Text("QUICK TOOLS")
+                .microLabel()
+
+            LazyVGrid(columns: columns, spacing: 12) {
+                speedCheckCard
+                diagnosticsCard
+                browserCard
+            }
+        }
+    }
+
+    private var speedCheckCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "speedometer")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text("Speed Check")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer()
+                if case .running = state.benchmarkPhase {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    CapsuleButton(title: "Run") {
+                        Task { await state.runBenchmark() }
+                    }
+                }
+            }
+            .frame(height: 28)
+
+            switch state.benchmarkPhase {
+            case .running(let stage, let progress, _):
+                Text(stage)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+                MeterBar(fraction: progress, tint: .white, height: 3.5)
+            case .completed(let result):
+                HStack(spacing: 8) {
+                    Text("\(ByteFormat.rate(result.bestSingleSpeed)) → \(ByteFormat.rate(result.combinedSpeed))")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                    if result.isAccelerated {
+                        StatusPill(text: "+\(Int(result.speedGainPercent))%", color: Palette.mint, showsDot: false)
+                    }
+                }
+            case .failed(let msg):
+                Text(msg)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Palette.amber)
+                    .lineLimit(2)
+            case .idle:
+                Text("Compare best single link against combined multi-link speed.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(2)
+            }
+        }
+        .padding(15)
+        .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
+        .darkPanel(cornerRadius: 14)
+    }
+
+    private var diagnosticsCard: some View {
+        Button(action: onOpenDiagnostics) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text("Diagnostics")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Theme.tertiaryText)
+                }
+                .frame(height: 28)
+
+                Text(diagnosticsSummary)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(15)
+            .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
+            .darkPanel(cornerRadius: 14)
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PressableStyle(scale: 0.98))
+    }
+
+    private var browserCard: some View {
+        Button(action: onOpenBrowser) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Image(systemName: "puzzlepiece.extension")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text("Browser Bridge")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    LiveDot(color: state.browserBridgePort != nil ? Palette.mint : Palette.rose, size: 6, pulsing: false)
+                }
+                .frame(height: 28)
+
+                Text(state.browserBridgePort.map { "Listening on 127.0.0.1:\(String($0)). Send Chrome, Brave, Edge, Arc, or Firefox downloads directly here." }
+                     ?? "Local extension bridge is offline. Open to check setup.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(15)
+            .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
+            .darkPanel(cornerRadius: 14)
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PressableStyle(scale: 0.98))
+    }
+
+    private var diagnosticsSummary: String {
+        if state.diagnostics.isEmpty {
+            return "Test latency, jitter, packet loss, DNS health, public IPs, and captive portals."
+        }
+        let unhealthy = state.diagnostics.filter { !$0.isHealthy }.count
+        if unhealthy == 0 {
+            return "All \(state.diagnostics.count) scanned adapter\(state.diagnostics.count == 1 ? "" : "s") reported healthy."
+        }
+        return "\(unhealthy) of \(state.diagnostics.count) adapter\(state.diagnostics.count == 1 ? "" : "s") need attention."
     }
 }

@@ -29,27 +29,31 @@ swift test
 echo "==> xcodegen"
 xcodegen generate --spec project.yml
 
+mkdir -p "$BUILD/DerivedData"
+touch "$BUILD/.metadata_never_index"
+
 # ---------------------------------------------------------------- release build
 echo "==> xcodebuild (Release)"
 xcodebuild \
   -project Merge.xcodeproj \
   -scheme Merge \
   -configuration Release \
+  -derivedDataPath "$BUILD/DerivedData" \
   -destination 'platform=macOS' \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
   build
 
-PRODUCTS=$(xcodebuild -project Merge.xcodeproj -scheme Merge -configuration Release -showBuildSettings 2>/dev/null \
+PRODUCTS=$(xcodebuild -project Merge.xcodeproj -scheme Merge -configuration Release -derivedDataPath "$BUILD/DerivedData" -showBuildSettings 2>/dev/null \
   | awk '/ BUILT_PRODUCTS_DIR/ {print $3; exit}')
 
 BUILT_APP="$PRODUCTS/Netwich.app"
 [ -d "$BUILT_APP" ] || { echo "error: $BUILT_APP was not produced"; exit 1; }
 
-rm -rf "$BUILD"
-mkdir -p "$BUILD" "$DIST"
-touch "$BUILD/.metadata_never_index" "$DIST/.metadata_never_index"
+mkdir -p "$DIST"
+touch "$DIST/.metadata_never_index"
+rm -rf "$APP"
 ditto "$BUILT_APP" "$APP"
 
 # ---------------------------------------------------------------- extensions
@@ -185,6 +189,7 @@ fi
 
 # Clean up intermediate build bundles so they never register with LaunchServices or Raycast
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP" 2>/dev/null || true
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$BUILT_APP" 2>/dev/null || true
 rm -rf "$BUILD"
 
 echo ""

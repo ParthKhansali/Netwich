@@ -51,6 +51,13 @@ public final class AppState {
         didSet { UserDefaults.standard.set(notificationsEnabled, forKey: "notificationsEnabled") }
     }
 
+    public var autoTetherEnabled: Bool = true {
+        didSet {
+            UserDefaults.standard.set(autoTetherEnabled, forKey: "autoTetherEnabled")
+            autoTether.setAutoEnabled(autoTetherEnabled)
+        }
+    }
+
     public var autoCategorize: Bool = false {
         didSet {
             UserDefaults.standard.set(autoCategorize, forKey: "autoCategorize")
@@ -128,6 +135,7 @@ public final class AppState {
     public var diagnostics: [AdapterDiagnostic] = []
     public var isRunningDiagnostics = false
     public var toastMessage: String?
+    public var tetherState: AutoTetherState = .disabled
 
     // MARK: - Engines
 
@@ -136,11 +144,13 @@ public final class AppState {
     public let dnsResolver = DNSResolver()
     public let usageTracker = DataUsageTracker()
     public let downloadManager = DownloadManager.shared
+    @ObservationIgnored public let autoTether: AutoTetherManager
     private let inventory = LinkInventory()
     private let systemProxy = SystemProxyManager()
     @ObservationIgnored private let prober: LinkProber
     private var localProxy: LocalProxyServer?
     private var browserBridge: BrowserBridgeServer?
+    private var wakeObserver: NSObjectProtocol?
     private let statusCache = BridgeStatusCache()
 
     private var poller: Timer?
@@ -169,6 +179,9 @@ public final class AppState {
         if ud.object(forKey: "notificationsEnabled") != nil {
             self.notificationsEnabled = ud.bool(forKey: "notificationsEnabled")
         }
+        let savedAutoTether = ud.object(forKey: "autoTetherEnabled") == nil ? true : ud.bool(forKey: "autoTetherEnabled")
+        self.autoTetherEnabled = savedAutoTether
+        self.autoTether = AutoTetherManager(autoEnabled: savedAutoTether)
         if let rawMode = ud.string(forKey: "aggregationMode"), let parsed = AggregationMode(rawValue: rawMode) {
             self.mode = parsed
         }
@@ -236,6 +249,25 @@ public final class AppState {
         }
         inventory.start()
 
+        autoTether.onStateChange = { [weak self] next in
+            Task { @MainActor in
+                self?.tetherState = next
+            }
+        }
+        autoTether.onInterfaceReady = { [weak self] iface, ip, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.inventory.refresh()
+                self.sendNotification(title: "USB Tether Connected", body: "\(iface) is live (\(ip)). Combining with active links.")
+                self.showToast("USB tether connected (\(ip))")
+            }
+        }
+        autoTether.onInterfaceRemoved = { [weak self] _ in
+            Task { @MainActor in
+                self?.inventory.refresh()
+            }
+        }
+
         downloads = downloadManager.allDownloads
         totalBytesRoutedToday = usageTracker.todayTotalBytes()
         usageHistory = usageTracker.history(days: 7)
@@ -257,6 +289,16 @@ public final class AppState {
             Task { @MainActor in self?.refreshLinkRows() }
         }
         prober.start()
+        autoTether.start()
+        if wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.autoTether.handleSystemWake() }
+            }
+        }
 
         let proxy = systemProxy
         Task.detached(priority: .utility) { proxy.recoverStaleState() }
@@ -264,7 +306,7 @@ public final class AppState {
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.updateTelemetry() }
         }
-        timer.tolerance = 0.25
+        timer.tolerance = 0.5
         RunLoop.main.add(timer, forMode: .common)
         poller = timer
 
@@ -712,12 +754,25 @@ public final class AppState {
 
     private var isCleaningUp = false
 
+    public func connectUSBTether() {
+        autoTether.connectNow()
+    }
+
+    public func disconnectUSBTether() {
+        autoTether.disconnect()
+    }
+
     public func cleanupOnQuit() {
         guard !isCleaningUp else { return }
         isCleaningUp = true
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
         poller?.invalidate()
         poller = nil
         prober.stop()
+        autoTether.stop()
         ScopedRouteManager.shared.stop()
         browserBridge?.stop()
         localProxy?.stop()
@@ -794,26 +849,47 @@ public final class AppState {
         let deltaTx = Double(currentTx >= lastBytesOut ? currentTx - lastBytesOut : 0)
         let engineDown = downloads.reduce(0.0) { $0 + $1.speedBytesPerSec }
 
-        currentDownloadSpeedBytesPerSec = max(deltaRx, engineDown)
-        currentUploadSpeedBytesPerSec = deltaTx
-        if currentDownloadSpeedBytesPerSec > peakSpeedBytesPerSec {
-            peakSpeedBytesPerSec = currentDownloadSpeedBytesPerSec
+        let nextDown = max(deltaRx, engineDown)
+        let nextUp = deltaTx
+        if currentDownloadSpeedBytesPerSec != nextDown {
+            currentDownloadSpeedBytesPerSec = nextDown
+        }
+        if currentUploadSpeedBytesPerSec != nextUp {
+            currentUploadSpeedBytesPerSec = nextUp
+        }
+        if nextDown > peakSpeedBytesPerSec {
+            peakSpeedBytesPerSec = nextDown
         }
 
-        push(&speedHistory, currentDownloadSpeedBytesPerSec)
-        push(&uploadHistory, currentUploadSpeedBytesPerSec)
+        // Skip mutating @Observable chart arrays once history has drained to flat zero.
+        if nextDown > 0 || speedHistory.contains(where: { $0 > 0 }) {
+            push(&speedHistory, nextDown)
+        }
+        if nextUp > 0 || uploadHistory.contains(where: { $0 > 0 }) {
+            push(&uploadHistory, nextUp)
+        }
 
         lastBytesIn = currentRx
         lastBytesOut = currentTx
-        totalProxyBytesIn = currentRx
-        totalProxyBytesOut = currentTx
-        activeConnectionsCount = metrics?.activeConnections ?? 0
-        blockedConnectionsCount = metrics?.blockedCount ?? 0
-        totalBytesRoutedToday = usageTracker.todayTotalBytes()
-        usageHistory = usageTracker.history(days: 7)
+        if totalProxyBytesIn != currentRx { totalProxyBytesIn = currentRx }
+        if totalProxyBytesOut != currentTx { totalProxyBytesOut = currentTx }
+
+        let nextConns = metrics?.activeConnections ?? 0
+        let nextBlocked = metrics?.blockedCount ?? 0
+        if activeConnectionsCount != nextConns { activeConnectionsCount = nextConns }
+        if blockedConnectionsCount != nextBlocked { blockedConnectionsCount = nextBlocked }
+
+        let nextToday = usageTracker.todayTotalBytes()
+        if totalBytesRoutedToday != nextToday {
+            totalBytesRoutedToday = nextToday
+            usageHistory = usageTracker.history(days: 7)
+        }
 
         if let proxy = localProxy {
-            activeFlows = proxy.activeFlows(limit: 80)
+            let nextFlows = proxy.activeFlows(limit: 80)
+            if activeFlows != nextFlows {
+                activeFlows = nextFlows
+            }
             let perLink = proxy.linkThroughput()
             var speeds: [String: Double] = [:]
             var flows: [String: Int] = [:]
@@ -827,9 +903,9 @@ public final class AppState {
                 lastRxByAdapter[name] = stats.rx
             }
 
-            adapterSpeeds = speeds
-            adapterFlows = flows
-            adapterTotalRx = totals
+            if adapterSpeeds != speeds { adapterSpeeds = speeds }
+            if adapterFlows != flows { adapterFlows = flows }
+            if adapterTotalRx != totals { adapterTotalRx = totals }
         }
 
         refreshLinkRows()

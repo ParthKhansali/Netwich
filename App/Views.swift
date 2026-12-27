@@ -39,6 +39,7 @@ struct RootView: View {
     @Bindable var state: AppState
     @State private var tab: Tab = .overview
     @State private var connectionsSubTab: ConnectionsPage.SubTab = .adapters
+    @State private var downloadsSubTab: DownloadsPage.SubTab = .queue
     @State private var windowState = WindowState()
     @State private var flowsOpen = false
     @State private var showNewDownload = false
@@ -48,10 +49,10 @@ struct RootView: View {
     @AppStorage("hasOnboarded.v3") private var hasOnboarded = false
 
     enum Tab: String, CaseIterable, Identifiable {
-        case overview, connections, downloads, history, diagnostics, extensionPack, settings
+        case overview, connections, downloads, history, diagnostics, settings
 
         static let sidebarPrimary: [Tab] = [
-            .overview, .connections, .downloads, .history, .diagnostics, .extensionPack
+            .overview, .connections, .downloads, .history, .diagnostics
         ]
 
         var id: String { rawValue }
@@ -63,7 +64,6 @@ struct RootView: View {
             case .downloads: return "Downloads"
             case .history: return "History"
             case .diagnostics: return "Diagnostics"
-            case .extensionPack: return "Browser"
             case .settings: return "Settings"
             }
         }
@@ -75,8 +75,7 @@ struct RootView: View {
             case .downloads: return " (Cmd+3)"
             case .history: return " (Cmd+4)"
             case .diagnostics: return " (Cmd+5)"
-            case .extensionPack: return " (Cmd+6)"
-            case .settings: return " (Cmd+7)"
+            case .settings: return " (Cmd+6)"
             }
         }
 
@@ -87,7 +86,6 @@ struct RootView: View {
             case .downloads: return "arrow.down.circle"
             case .history: return "clock"
             case .diagnostics: return "waveform.path.ecg"
-            case .extensionPack: return "puzzlepiece.extension"
             case .settings: return "gearshape"
             }
         }
@@ -99,7 +97,6 @@ struct RootView: View {
             case .downloads: return "arrow.down.circle.fill"
             case .history: return "clock.fill"
             case .diagnostics: return "waveform.path.ecg"
-            case .extensionPack: return "puzzlepiece.extension.fill"
             case .settings: return "gearshape.fill"
             }
         }
@@ -126,6 +123,7 @@ struct RootView: View {
                         window: windowState,
                         tab: $tab,
                         connectionsSubTab: $connectionsSubTab,
+                        downloadsSubTab: $downloadsSubTab,
                         flowsOpen: $flowsOpen,
                         onNewDownload: { showNewDownload = true },
                         onBatchDownload: { showBatchDownload = true }
@@ -207,6 +205,9 @@ struct RootView: View {
             } else if raw == "rules" {
                 connectionsSubTab = .rules
                 withAnimation(Motion.route) { tab = .connections }
+            } else if raw == "extensionPack" || raw == "browser" {
+                downloadsSubTab = .browser
+                withAnimation(Motion.route) { tab = .downloads }
             } else if let next = Tab(rawValue: raw) {
                 withAnimation(Motion.route) { tab = next }
             }
@@ -295,16 +296,17 @@ struct RootView: View {
         await snap("tethering")
 
         tab = .downloads
+        downloadsSubTab = .queue
         await snap("downloads")
+
+        downloadsSubTab = .browser
+        await snap("extensionPack")
 
         tab = .history
         await snap("history")
 
         tab = .diagnostics
         await snap("diagnostics")
-
-        tab = .extensionPack
-        await snap("extensionPack")
 
         tab = .settings
         await snap("settings")
@@ -325,6 +327,7 @@ private struct MainArea: View {
     let window: WindowState
     @Binding var tab: RootView.Tab
     @Binding var connectionsSubTab: ConnectionsPage.SubTab
+    @Binding var downloadsSubTab: DownloadsPage.SubTab
     @Binding var flowsOpen: Bool
     var onNewDownload: () -> Void
     var onBatchDownload: () -> Void
@@ -340,9 +343,15 @@ private struct MainArea: View {
                         connectionsSubTab = sub
                         withAnimation(Motion.route) { tab = .connections }
                     },
-                    onOpenDownloads: { withAnimation(Motion.route) { tab = .downloads } },
+                    onOpenDownloads: {
+                        downloadsSubTab = .queue
+                        withAnimation(Motion.route) { tab = .downloads }
+                    },
                     onOpenDiagnostics: { withAnimation(Motion.route) { tab = .diagnostics } },
-                    onOpenBrowser: { withAnimation(Motion.route) { tab = .extensionPack } },
+                    onOpenBrowser: {
+                        downloadsSubTab = .browser
+                        withAnimation(Motion.route) { tab = .downloads }
+                    },
                     onToggleFlows: { withAnimation(Motion.panel) { flowsOpen.toggle() } }
                 )
                 .opacity(tab == .overview ? 1 : 0)
@@ -357,13 +366,11 @@ private struct MainArea: View {
                         case .connections:
                             ConnectionsPage(state: state, subTab: $connectionsSubTab)
                         case .downloads:
-                            DownloadsPage(state: state, scope: .active, onNewDownload: onNewDownload, onBatchDownload: onBatchDownload)
+                            DownloadsPage(state: state, scope: .active, subTab: $downloadsSubTab, onNewDownload: onNewDownload, onBatchDownload: onBatchDownload)
                         case .history:
-                            DownloadsPage(state: state, scope: .completed, onNewDownload: onNewDownload, onBatchDownload: onBatchDownload)
+                            DownloadsPage(state: state, scope: .completed, subTab: .constant(.queue), onNewDownload: onNewDownload, onBatchDownload: onBatchDownload)
                         case .diagnostics:
                             DiagnosticsPage(state: state)
-                        case .extensionPack:
-                            ExtensionPage(state: state)
                         case .settings:
                             SettingsView(state: state)
                         }

@@ -107,6 +107,14 @@ public final class AppState {
 
     public var launchAtLogin: Bool = LaunchAtLogin.isEnabled
 
+    public func isBrowserExtensionConnected(id: String, family: String) -> Bool {
+        guard isExtensionConnected else { return false }
+        if connectedExtensionClients.contains(id) { return true }
+        if family == "chromium" && connectedExtensionClients.contains("chromium") { return true }
+        if connectedExtensionClients.isEmpty && family == "chromium" { return true }
+        return false
+    }
+
     // MARK: - Live Telemetry
 
     public var totalProxyBytesIn: UInt64 = 0
@@ -129,6 +137,8 @@ public final class AppState {
 
     public var setup: PermissionCenter
     public var browserBridgePort: UInt16?
+    public var isExtensionConnected = false
+    public var connectedExtensionClients: Set<String> = []
     public var localProxyPort: UInt16 = 1080
     public var proxyError: String?
     public var benchmarkPhase: BenchmarkPhase = .idle
@@ -251,7 +261,9 @@ public final class AppState {
 
         autoTether.onStateChange = { [weak self] next in
             Task { @MainActor in
-                self?.tetherState = next
+                guard let self else { return }
+                self.tetherState = next
+                await self.setup.refresh(tetherState: next)
             }
         }
         autoTether.onInterfaceReady = { [weak self] iface, ip, _ in
@@ -310,7 +322,10 @@ public final class AppState {
         RunLoop.main.add(timer, forMode: .common)
         poller = timer
 
-        await setup.refresh()
+        setup.onCopyMessage = { [weak self] msg in
+            Task { @MainActor in self?.showToast(msg) }
+        }
+        await setup.refresh(tetherState: tetherState)
     }
 
     // MARK: - Derived State
@@ -795,6 +810,34 @@ public final class AppState {
         }
         bridge.openAppHandler = { [weak self] in
             DispatchQueue.main.async { self?.activateWindow() }
+        }
+        bridge.extensionFolderProvider = { family in
+            PermissionCenter.extensionFolderURL(for: family)?.path
+        }
+        bridge.openExtensionsHandler = { browserID in
+            guard let match = PermissionCenter.detectInstalledBrowsers().first(where: { $0.id == browserID }) else {
+                return "unavailable"
+            }
+            switch PermissionCenter.openExtensionsTab(for: match) {
+            case .openedDirectly: return "opened"
+            case .permissionDenied: return "denied"
+            case .unavailable: return "unavailable"
+            case .failed: return "failed"
+            }
+        }
+        bridge.onExtensionHeartbeat = { [weak self] _ in
+            Task { @MainActor in
+                if self?.isExtensionConnected == false {
+                    self?.isExtensionConnected = true
+                }
+            }
+        }
+        bridge.onExtensionClientSeen = { [weak self] client in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isExtensionConnected = true
+                self.connectedExtensionClients.insert(client)
+            }
         }
         if bridge.start() {
             browserBridge = bridge

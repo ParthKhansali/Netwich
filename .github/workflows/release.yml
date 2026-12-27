@@ -52,13 +52,14 @@ jobs:
 
           | File | For |
           | --- | --- |
-          | `Netwich-*.dmg` | The macOS app. Open it and drag Netwich onto Applications. |
-          | `Netwich-Extension-Chromium-*.zip` | Chrome, Brave, Edge and Arc |
-          | `Netwich-Extension-Firefox-*.zip` | Firefox |
+          | `Netwich-*.dmg` | The macOS app (already bundles both browser extensions inside `Netwich.app`). Open it and drag Netwich onto Applications. |
+          | `Netwich-Extension-Chromium-*.zip` | Standalone Chromium extension for Windows/Linux `netwich-core` (Chrome, Brave, Edge, Arc) |
+          | `Netwich-Extension-Firefox-*.zip` | Standalone Firefox extension for Windows/Linux or AMO signing |
+          | `Netwich-Extensions-*.zip` | Both standalone extensions plus `INSTALL.txt` |
 
-          The build is ad-hoc signed. On first launch macOS may block it: open **System Settings → Privacy & Security → Open Anyway**, or right-click the app and choose **Open**. The app's onboarding links straight to that pane.
+          The build is ad-hoc signed. On first launch macOS may block it: open **System Settings > Privacy & Security > Open Anyway**, or right-click the app and choose **Open**.
 
-          The browser extension is installed manually because no browser lets an app sideload one: unzip it, enable Developer mode, then **Load unpacked**.
+          On macOS, open **Downloads > Browser Extension** inside Netwich and click **Add to `<Browser>`** (optional one-time Automation permission opens `brave://extensions` or `chrome://extensions` directly, and the extension folder path is copied automatically). No separate ZIP download is needed on macOS.
           NOTES
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then

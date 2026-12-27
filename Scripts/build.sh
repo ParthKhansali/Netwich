@@ -85,7 +85,8 @@ done 2>/dev/null || true
 
 echo "==> embed extension & brand resources"
 mkdir -p "$APP/Contents/Resources/extension"
-ditto extension "$APP/Contents/Resources/extension"
+ditto extension/chrome "$APP/Contents/Resources/extension/chrome"
+[ -d extension/firefox ] && ditto extension/firefox "$APP/Contents/Resources/extension/firefox"
 if [ -d "App/Resources" ]; then
   ditto App/Resources "$APP/Contents/Resources"
 fi

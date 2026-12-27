@@ -110,9 +110,9 @@ struct NetwichApp: App {
                 Button("Diagnostics") { NotificationCenter.default.post(name: .selectTab, object: "diagnostics") }
                     .keyboardShortcut("5", modifiers: .command)
                 Button("Browser Extension") { NotificationCenter.default.post(name: .selectTab, object: "extensionPack") }
-                    .keyboardShortcut("6", modifiers: .command)
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
                 Button("Settings") { NotificationCenter.default.post(name: .selectTab, object: "settings") }
-                    .keyboardShortcut("7", modifiers: .command)
+                    .keyboardShortcut("6", modifiers: .command)
 
                 Divider()
 

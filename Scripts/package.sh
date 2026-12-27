@@ -73,9 +73,6 @@ mkdir -p "$APP/Contents/Resources/extensions"
 ditto "$EXT_SRC" "$APP/Contents/Resources/extensions/chromium"
 [ -d extension/firefox ] && ditto extension/firefox "$APP/Contents/Resources/extensions/firefox"
 
-# Legacy location kept so older docs and the in-app "Reveal" button still resolve.
-ditto extension "$APP/Contents/Resources/extension" 2>/dev/null || true
-
 # ---------------------------------------------------------------- zip payloads
 echo "==> extension archives"
 rm -f "$DIST"/Netwich-Extension-*.zip "$DIST"/Netwich-Extensions-*.zip
@@ -130,12 +127,10 @@ mkdir -p "$DMG_ROOT"
 ditto "$APP" "$DMG_ROOT/Netwich.app"
 ln -s /Applications "$DMG_ROOT/Applications"
 
-# A short note beside the app so nobody has to guess what the extra zips are for.
-mkdir -p "$DMG_ROOT/Extensions"
-cp "$DIST/Netwich-Extension-Chromium-$VERSION.zip" "$DMG_ROOT/Extensions/" 2>/dev/null || true
-cp "$DIST/Netwich-Extension-Firefox-$VERSION.zip" "$DMG_ROOT/Extensions/" 2>/dev/null || true
-cp "$STAGE/INSTALL.txt" "$DMG_ROOT/Extensions/INSTALL.txt" 2>/dev/null || true
-
+# Only Netwich.app + Applications symlink live inside the macOS DMG.
+# The browser extensions are already bundled inside Netwich.app/Contents/Resources/extension,
+# so macOS users never need to touch separate ZIP archives. Standalone ZIPs remain in dist/
+# strictly for Windows/Linux netwich-core users.
 DMG="$DIST/Netwich-$VERSION.dmg"
 rm -f "$DMG"
 hdiutil create \

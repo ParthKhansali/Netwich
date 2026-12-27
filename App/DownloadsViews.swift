@@ -34,9 +34,16 @@ private enum StatusFilter: String, CaseIterable, Identifiable {
 }
 
 struct DownloadsPage: View {
+    enum SubTab: String, CaseIterable, Identifiable {
+        case queue = "Queue"
+        case browser = "Browser Extension"
+        var id: String { rawValue }
+    }
+
     @Environment(\.showsSidebar) private var showsSidebar
     @Bindable var state: AppState
     var scope: DownloadScope
+    @Binding var subTab: SubTab
     var onNewDownload: () -> Void
     var onBatchDownload: () -> Void
 
@@ -75,31 +82,50 @@ struct DownloadsPage: View {
                 }
                 .padding(.top, showsSidebar ? 26 : TrafficLights.clearance + 14)
 
-                toolbar
-
-                if scope == .active, let clipURL = clipboardURL {
-                    clipboardBanner(clipURL)
+                if scope == .active {
+                    HStack(spacing: 8) {
+                        ForEach(SubTab.allCases) { item in
+                            CapsuleButton(title: item.rawValue, isSelected: subTab == item) {
+                                withAnimation(Motion.snappy) { subTab = item }
+                            }
+                        }
+                        Spacer()
+                    }
                 }
 
-                if items.isEmpty {
-                    EmptyDownloads(scope: scope, onNewDownload: onNewDownload, onBatchDownload: onBatchDownload)
-                        .frame(minHeight: 360)
+                if scope == .active && subTab == .browser {
+                    ExtensionPage(state: state, embedded: true)
                 } else {
-                    VStack(spacing: 4) {
-                        summaryRow
-                        ForEach(items) { item in
-                            DownloadRow(
-                                state: state,
-                                item: item,
-                                selectionMode: selectionMode,
-                                isSelected: selected.contains(item.id),
-                                onToggle: {
-                                    if selected.contains(item.id) { selected.remove(item.id) }
-                                    else { selected.insert(item.id) }
-                                },
-                                onRefreshLink: { refreshTarget = item },
-                                onVerifyChecksum: { checksumTarget = item }
-                            )
+                    toolbar
+
+                    if scope == .active, let clipURL = clipboardURL {
+                        clipboardBanner(clipURL)
+                    }
+
+                    if scope == .active && !state.isExtensionConnected {
+                        extensionPromptBanner
+                    }
+
+                    if items.isEmpty {
+                        EmptyDownloads(scope: scope, onNewDownload: onNewDownload, onBatchDownload: onBatchDownload)
+                            .frame(minHeight: 360)
+                    } else {
+                        VStack(spacing: 4) {
+                            summaryRow
+                            ForEach(items) { item in
+                                DownloadRow(
+                                    state: state,
+                                    item: item,
+                                    selectionMode: selectionMode,
+                                    isSelected: selected.contains(item.id),
+                                    onToggle: {
+                                        if selected.contains(item.id) { selected.remove(item.id) }
+                                        else { selected.insert(item.id) }
+                                    },
+                                    onRefreshLink: { refreshTarget = item },
+                                    onVerifyChecksum: { checksumTarget = item }
+                                )
+                            }
                         }
                     }
                 }
@@ -135,6 +161,29 @@ struct DownloadsPage: View {
         } message: {
             Text("You can keep the downloaded files on disk.")
         }
+    }
+
+    private var extensionPromptBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "puzzlepiece.extension")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Theme.secondaryText)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Want automatic browser downloads?")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text("Add the Netwich extension once to send downloads from Brave, Chrome, Edge, Arc, or Firefox straight here.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            Spacer()
+            CapsuleButton(title: "Add Extension", leadingImage: "plus") {
+                withAnimation(Motion.snappy) { subTab = .browser }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .darkPanel(cornerRadius: 14, strokeOpacity: 0.10)
     }
 
     private func clipboardBanner(_ url: URL) -> some View {

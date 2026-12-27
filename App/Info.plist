@@ -32,6 +32,8 @@
 	<string>Netwich saves your downloads to the folder you choose, usually Downloads.</string>
 	<key>NSSystemExtensionUsageDescription</key>
 	<string>Netwich spreads your internet traffic across your active connections. Nothing is sent anywhere except to the sites you visit.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Netwich uses this only when you click Add to Browser so it can open that browser's extensions page in a new tab for you.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

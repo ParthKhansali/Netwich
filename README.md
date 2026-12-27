@@ -36,7 +36,7 @@ When broadband slows down, stalls, or drops out, you already have a second pipe 
 * **Diagnostics & Live Flow Inspector**: Measure per-adapter RTT, jitter, packet loss, public IP, gateway, captive portals, and DNS health, plus watch live SOCKS5 and HTTP flows in real time.
 * **Full Download Manager**: Batch link import, global speed limit, max concurrent queue, auto-categorized subfolders, refresh expired signed links (403/410) without losing progress, SHA-256 / MD5 verification, and Chrome/Brave/Edge/Arc/Firefox extensions.
 * **Zero-Polling USB Auto-Tether**: Plug in an Android phone over USB and Netwich wakes on kernel IOKit attach events (`IOUSBHostDevice`, 0 timers and 0 polling when unplugged), starts `tetherkit-cli` via one-time passwordless `sudo`, grabs DHCP, and sets the Darwin `-ifscope feth0` route so Wi-Fi and mobile data stack automatically. iPhone USB works natively via macOS with no driver. On Windows/Linux, `netwich-core` watches for newly attached adapters automatically.
-* **Lightweight & Cross-Platform**: Native SwiftUI + Metal macOS app (~14 MB Release build with OLED obsidian UI, frosted Liquid Glass pills, embedded extensions, and ~0.4% hidden CPU), plus **`netwich-core`**, a zero-dependency Rust binary for **Windows, macOS, and Linux**.
+* **Lightweight & Cross-Platform**: Native SwiftUI + Metal macOS app (~15 MB Release build with OLED obsidian UI, frosted Liquid Glass pills, 7-day per-adapter data usage chart with zero Location Services permission, embedded extensions, and ~0.4% hidden CPU), plus **`netwich-core`**, a zero-dependency Rust binary for **Windows, macOS, and Linux**.
 
 <p align="center">
   <img src="docs/screenshots/netwich-dashboard.jpg" alt="Netwich native macOS dashboard" width="100%">
@@ -113,7 +113,9 @@ See [`netwich-core/README.md`](netwich-core/README.md) for full details.
 
 Optional if you only use system-wide routing or paste URLs, recommended if you want browser downloads captured automatically.
 
-Inside Netwich > **Browser**, Netwich detects installed Chromium and Firefox browsers automatically (Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Opera, Firefox, Zen). Click **Add to `<Browser>`** to copy the exact unpacked folder path, reveal it in Finder, open the browser, and follow the 3-step popup (modern browsers require one manual confirmation click for unsigned local extensions). The extension talks only to `127.0.0.1:19288-19290`, and Netwich rejects regular web origins with HTTP 403.
+On macOS, both browser extensions are already bundled inside `Netwich.app`, so you only need the DMG (no separate ZIP download). Open **Downloads > Browser Extension** (the prompt banner in **Downloads > Queue** hides itself once connected). Click **Add to `<Browser>`**: Netwich copies the unpacked folder path automatically and asks macOS once for optional Automation access to open `brave://extensions` (or `chrome://extensions`) directly in a new tab. If declined, or on Firefox/Zen, it opens a local guide tab inside that browser (blocked with HTTP 403 for normal websites and guarded by a per-launch token). Safari routes automatically via **Start Stacking** and does not need an extension.
+
+The extension identifies itself (`X-Netwich-Extension` / `X-Netwich-Client`) so connected browsers show a live **Connected** pill, and the in-app **Check** button verifies bridge health without dumping raw JSON into a tab. Standalone extension ZIPs stay on GitHub Releases strictly for Firefox signing and Windows/Linux `netwich-core` users.
 
 ### USB Tethering
 
@@ -142,7 +144,7 @@ export ALL_PROXY=socks5h://127.0.0.1:1080 HTTP_PROXY=http://127.0.0.1:1080 HTTPS
 ## Building from Source
 
 ```bash
-# Run Swift tests (52 unit tests)
+# Run Swift tests (46 unit tests + 6 opt-in integration tests)
 swift test
 
 # Build Release Netwich.app + re-bundle extensions + install single /Applications/Netwich.app

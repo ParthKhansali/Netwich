@@ -45,6 +45,35 @@ export interface AddDownloadRequest {
 }
 
 let activePort: number | null = null;
+let clientHeaderPromise: Promise<string> | null = null;
+
+async function detectBrowserClient(): Promise<string> {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  if (ua.includes('Firefox/')) return 'firefox';
+  if (ua.includes('Edg/')) return 'edge';
+  if (ua.includes('OPR/') || ua.includes('Opera')) return 'opera';
+  if (ua.includes('Vivaldi/')) return 'vivaldi';
+  try {
+    const nav = navigator as any;
+    if (nav?.brave && typeof nav.brave.isBrave === 'function') {
+      if (await nav.brave.isBrave()) return 'brave';
+    }
+  } catch {}
+  if (ua.includes('Brave/')) return 'brave';
+  return 'chrome';
+}
+
+async function extensionHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  if (!clientHeaderPromise) {
+    clientHeaderPromise = detectBrowserClient();
+  }
+  const client = await clientHeaderPromise;
+  return {
+    'X-Netwich-Extension': '1',
+    'X-Netwich-Client': client,
+    ...(extra || {})
+  };
+}
 
 export function getActivePort(): number | null {
   return activePort;
@@ -53,6 +82,7 @@ export function getActivePort(): number | null {
 async function pingPort(port: number): Promise<'ok' | 'update' | 'closed'> {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/ping`, {
+      headers: await extensionHeaders(),
       signal: AbortSignal.timeout(1200)
     });
     if (!res.ok) return 'closed';
@@ -80,6 +110,7 @@ export async function fetchLiveStatus(): Promise<AppStatus | null> {
   if (reached !== 'ok' || activePort === null) return null;
   try {
     const res = await fetch(`http://127.0.0.1:${activePort}/status`, {
+      headers: await extensionHeaders(),
       signal: AbortSignal.timeout(1500)
     });
     if (!res.ok) return null;
@@ -94,6 +125,7 @@ export async function openNetwichApp(): Promise<boolean> {
     try {
       const res = await fetch(`http://127.0.0.1:${activePort}/open`, {
         method: 'POST',
+        headers: await extensionHeaders(),
         signal: AbortSignal.timeout(2000)
       });
       if (res.ok) return true;
@@ -114,7 +146,7 @@ export async function sendDownloadHandoff(
   try {
     const res = await fetch(`http://127.0.0.1:${port}/add`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await extensionHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(request),
       signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS)
     });
@@ -133,7 +165,7 @@ export async function confirmDownloadHandoff(handoff: { port: number; token: str
   try {
     const res = await fetch(`http://127.0.0.1:${handoff.port}/confirm`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await extensionHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ token: handoff.token }),
       signal: AbortSignal.timeout(3000)
     });
@@ -157,7 +189,7 @@ async function sendDownloadAction(path: string, payload: any): Promise<boolean> 
   try {
     const res = await fetch(`http://127.0.0.1:${activePort}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await extensionHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(3000)
     });

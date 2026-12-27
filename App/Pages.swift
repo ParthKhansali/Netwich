@@ -147,6 +147,8 @@ struct ConnectionsPage: View {
                     .padding(16)
                     .darkPanel(cornerRadius: 14, strokeOpacity: 0.10)
                 }
+
+                DataUsageCard(state: state, compact: true)
             }
         }
     }
@@ -668,46 +670,101 @@ struct DiagnosticsPage: View {
 struct ExtensionPage: View {
     @Environment(\.showsSidebar) private var showsSidebar
     @Bindable var state: AppState
+    var embedded: Bool = false
     @State private var copiedBrowser: String?
     @State private var installedBrowsers: [DetectedBrowser] = []
     @State private var installSheetBrowser: DetectedBrowser?
+    @State private var bridgeCheckMessage: String?
+    @State private var bridgeCheckOK: Bool?
+    @State private var isCheckingBridge = false
+    @State private var didRescan = false
 
     var body: some View {
-        ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 22) {
+        Group {
+            if embedded {
+                content
+            } else {
+                ScrollView(.vertical) {
+                    content
+                        .padding(.horizontal, Theme.gutter)
+                        .padding(.bottom, Theme.bottomRoom)
+                }
+                .scrollIndicators(.never)
+                .background(Theme.background)
+            }
+        }
+        .onAppear {
+            installedBrowsers = PermissionCenter.detectInstalledBrowsers()
+        }
+        .sheet(item: $installSheetBrowser) { browser in
+            BrowserInstallSheet(state: state, browser: browser)
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            if !embedded {
                 PageTitle(
                     title: "Browser",
                     subtitle: "Optional for automatic browser download interception. System proxy and pasted links work without it."
                 )
                 .padding(.top, showsSidebar ? 26 : TrafficLights.clearance + 14)
+            }
 
-                HStack(spacing: 14) {
-                    ZStack {
-                        Circle()
-                            .fill((state.browserBridgePort != nil ? Palette.mint : Palette.rose).opacity(0.16))
-                            .frame(width: 40, height: 40)
-                        Image(systemName: "antenna.radiowaves.left.and.right")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(state.browserBridgePort != nil ? Palette.mint : Palette.rose)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(state.browserBridgePort != nil ? "Extension bridge is listening" : "Extension bridge is offline")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.white)
-                        Text(state.browserBridgePort.map { "Extension-only loopback on 127.0.0.1:\(String($0)). Web pages are blocked with HTTP 403." }
-                             ?? "Restart Netwich to restore the local bridge.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.secondaryText)
-                    }
-                    Spacer()
-                    CapsuleButton(title: "Reveal", leadingImage: "folder") {
-                        state.setup.revealExtensions(browser: "chromium")
-                    }
-                    if let port = state.browserBridgePort, let url = URL(string: "http://127.0.0.1:\(String(port))/ping") {
-                        CapsuleButton(title: "Test", systemImage: "arrow.up.right", prominent: true) {
-                            NSWorkspace.shared.open(url)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill((state.browserBridgePort != nil ? Palette.mint : Palette.rose).opacity(0.16))
+                                .frame(width: 40, height: 40)
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(state.browserBridgePort != nil ? Palette.mint : Palette.rose)
                         }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 8) {
+                                Text(state.browserBridgePort != nil ? "Extension bridge is listening" : "Extension bridge is offline")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(.white)
+                                if state.isExtensionConnected {
+                                    StatusPill(text: "Extension Connected", color: Palette.mint, pulsing: false)
+                                }
+                            }
+                            Text(state.browserBridgePort.map { "Extension-only loopback on 127.0.0.1:\(String($0)). Web pages are blocked with HTTP 403." }
+                                 ?? "Restart Netwich to restore the local bridge.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+                        Spacer()
+                        CapsuleButton(title: "Reveal", leadingImage: "folder") {
+                            state.setup.revealExtensions(browser: "chromium")
+                        }
+                        if state.browserBridgePort != nil {
+                            CapsuleButton(
+                                title: isCheckingBridge ? "Checking..." : "Check",
+                                leadingImage: "checkmark.shield",
+                                prominent: true
+                            ) {
+                                Task { await checkBridgeHealth() }
+                            }
+                        }
+                    }
+
+                    if let bridgeCheckMessage {
+                        let statusColor: Color = bridgeCheckOK == true
+                            ? (state.isExtensionConnected ? Palette.mint : Palette.amber)
+                            : Palette.rose
+                        HStack(spacing: 8) {
+                            Circle().fill(statusColor).frame(width: 7, height: 7)
+                            Text(bridgeCheckMessage)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(statusColor)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(statusColor.opacity(0.10)))
                     }
                 }
                 .padding(18)
@@ -716,13 +773,25 @@ struct ExtensionPage: View {
                 // Detected browsers on this Mac
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
+                        let connectedCount = installedBrowsers.filter {
+                            state.isBrowserExtensionConnected(id: $0.id, family: $0.family)
+                        }.count
                         SectionHeader(title: "Detected on this Mac")
-                        Text("\(installedBrowsers.count) compatible")
+                        Text(connectedCount > 0 ? "\(installedBrowsers.count) compatible · \(connectedCount) connected" : "\(installedBrowsers.count) compatible")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Theme.tertiaryText)
+                            .foregroundStyle(connectedCount > 0 ? Palette.mint : Theme.tertiaryText)
                         Spacer()
-                        CapsuleButton(title: "Re-scan", leadingImage: "arrow.clockwise") {
+                        CapsuleButton(
+                            title: didRescan ? "Checked" : "Re-scan",
+                            leadingImage: didRescan ? "checkmark" : "arrow.clockwise"
+                        ) {
                             installedBrowsers = PermissionCenter.detectInstalledBrowsers()
+                            didRescan = true
+                            Task {
+                                await checkBridgeHealth()
+                                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                didRescan = false
+                            }
                         }
                     }
 
@@ -736,24 +805,36 @@ struct ExtensionPage: View {
                     } else {
                         VStack(spacing: 8) {
                             ForEach(installedBrowsers) { browser in
+                                let isConnected = state.isBrowserExtensionConnected(id: browser.id, family: browser.family)
                                 HStack(spacing: 12) {
                                     Image(nsImage: NSWorkspace.shared.icon(forFile: browser.appURL.path))
                                         .resizable()
                                         .frame(width: 30, height: 30)
 
                                     VStack(alignment: .leading, spacing: 1.5) {
-                                        Text(browser.name)
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                        Text(browser.extensionsURLString)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(Theme.secondaryText)
+                                        HStack(spacing: 8) {
+                                            Text(browser.name)
+                                                .font(.system(size: 13.5, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                            if isConnected {
+                                                StatusPill(text: "Connected", color: Palette.mint, pulsing: false)
+                                            }
+                                        }
+                                        Text(isConnected ? "Extension active and talking to Netwich." : browser.extensionsURLString)
+                                            .font(.system(size: 11, design: isConnected ? .default : .monospaced))
+                                            .foregroundStyle(isConnected ? Palette.mint.opacity(0.9) : Theme.secondaryText)
                                     }
 
                                     Spacer()
 
-                                    CapsuleButton(title: "Add to \(browser.name.replacingOccurrences(of: " Browser", with: ""))", leadingImage: "plus", prominent: true) {
-                                        startGuidedInstall(for: browser)
+                                    if isConnected {
+                                        CapsuleButton(title: "Manage", leadingImage: "arrow.up.right") {
+                                            startGuidedInstall(for: browser)
+                                        }
+                                    } else {
+                                        CapsuleButton(title: "Add to \(browser.name.replacingOccurrences(of: " Browser", with: ""))", leadingImage: "plus", prominent: true) {
+                                            startGuidedInstall(for: browser)
+                                        }
                                     }
                                 }
                                 .padding(.horizontal, 14)
@@ -764,9 +845,27 @@ struct ExtensionPage: View {
                     }
 
                     if PermissionCenter.hasSafariInstalled() {
-                        Text("Safari is installed, but macOS requires a signed App Store Safari Web Extension wrapper. Use Chromium browsers or Firefox for unpacked installs, or paste links / use the system proxy with Safari.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.tertiaryText)
+                        HStack(spacing: 12) {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: "/Applications/Safari.app"))
+                                .resizable()
+                                .frame(width: 30, height: 30)
+
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text("Safari")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                Text("No extension needed. Routes automatically when stacking is on, or drag/paste links into Netwich.")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.secondaryText)
+                            }
+
+                            Spacer()
+
+                            StatusPill(text: "System Proxy", color: .secondary, showsDot: false)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .darkPanel(cornerRadius: 14, strokeOpacity: 0.06)
                     }
                 }
 
@@ -800,36 +899,63 @@ struct ExtensionPage: View {
                     Text("Security & cross-platform")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.white)
-                    Text("Browsers block apps from silently injecting extensions for security. Clicking Add copies the exact path, reveals the folder in Finder, opens the browser, and shows 3 quick steps. Talks only to 127.0.0.1:19288-19290.")
+                    Text("Browsers block apps from silently injecting unpacked extensions for security. Clicking Add asks macOS once for Automation access (optional) to open the extensions tab directly and copies the folder path. If declined, it opens a local guide tab inside that browser (HTTP 403 for normal websites). Talks only to 127.0.0.1:19288-19290.")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondaryText)
                 }
                 .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .darkPanel(cornerRadius: 16)
-            }
-            .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, Theme.bottomRoom)
-        }
-        .scrollIndicators(.never)
-        .background(Theme.background)
-        .onAppear {
-            installedBrowsers = PermissionCenter.detectInstalledBrowsers()
-        }
-        .sheet(item: $installSheetBrowser) { browser in
-            BrowserInstallSheet(state: state, browser: browser)
         }
     }
 
     private func startGuidedInstall(for browser: DetectedBrowser) {
-        let folderPath = PermissionCenter.extensionFolderURL(for: browser.family)?.path ?? "extension/\(browser.family)"
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(folderPath, forType: .string)
-        state.setup.revealExtensions(browser: browser.family)
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = false
-        NSWorkspace.shared.openApplication(at: browser.appURL, configuration: config)
+        if let path = PermissionCenter.extensionFolderURL(for: browser.family)?.path {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(path, forType: .string)
+        }
         installSheetBrowser = browser
+    }
+
+    private func checkBridgeHealth() async {
+        guard let port = state.browserBridgePort,
+              let url = URL(string: "http://127.0.0.1:\(String(port))/ping") else {
+            bridgeCheckOK = false
+            bridgeCheckMessage = "Local bridge is offline. Restart Netwich to restore it."
+            return
+        }
+        isCheckingBridge = true
+        defer { isCheckingBridge = false }
+        var req = URLRequest(url: url, timeoutInterval: 2)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (obj["app"] as? String) == "netwich" else {
+                bridgeCheckOK = false
+                bridgeCheckMessage = "Port \(port) replied unexpectedly (HTTP \(code))."
+                return
+            }
+            bridgeCheckOK = true
+            let version = (obj["version"] as? String) ?? BrowserBridgeServer.appVersion
+            if state.isExtensionConnected {
+                let connectedNames = installedBrowsers
+                    .filter { state.isBrowserExtensionConnected(id: $0.id, family: $0.family) }
+                    .map(\.name)
+                if connectedNames.isEmpty {
+                    bridgeCheckMessage = "All good. Bridge v\(version) on port \(port) is connected to your browser extension."
+                } else {
+                    bridgeCheckMessage = "All good. Bridge v\(version) on port \(port) is connected to \(connectedNames.joined(separator: ", "))."
+                }
+            } else {
+                bridgeCheckMessage = "Bridge v\(version) is healthy on port \(port), waiting for your browser extension. Reload Netwich on the Extensions page or click its toolbar icon once."
+            }
+        } catch {
+            bridgeCheckOK = false
+            bridgeCheckMessage = "Could not reach Netwich bridge on port \(port). Restart Netwich."
+        }
     }
 
     private func browserCard(title: String, icon: String, steps: [String], folder: String) -> some View {
@@ -881,10 +1007,42 @@ private struct BrowserInstallSheet: View {
     @Bindable var state: AppState
     let browser: DetectedBrowser
     @State private var copiedURL = false
-    @State private var copiedPath = false
+    @State private var copiedPath = true
+    @State private var launchState: LaunchState = .opening
+    @State private var didOpenFallbackGuide = false
+
+    private enum LaunchState: Equatable {
+        case opening
+        case openedDirectly
+        case denied
+        case fallbackOpened
+    }
 
     private var extensionPath: String {
         PermissionCenter.extensionFolderURL(for: browser.family)?.path ?? "extension/\(browser.family)"
+    }
+
+    private var subtitleText: String {
+        switch launchState {
+        case .opening:
+            return browser.family == "chromium"
+                ? "Opening \(browser.extensionsURLString)... (Allow macOS Automation prompt once if asked)"
+                : "Opening local setup tab in \(browser.name)..."
+        case .openedDirectly:
+            return "Opened \(browser.extensionsURLString) directly. Extension folder path is copied."
+        case .denied:
+            return "Automation was declined. Opened guide tab and copied \(browser.extensionsURLString)."
+        case .fallbackOpened:
+            return "Opened setup guide in \(browser.name) with \(browser.extensionsURLString) copied."
+        }
+    }
+
+    private var subtitleColor: Color {
+        switch launchState {
+        case .openedDirectly: return Palette.mint
+        case .denied: return Palette.amber
+        case .opening, .fallbackOpened: return Theme.secondaryText
+        }
     }
 
     var body: some View {
@@ -897,9 +1055,9 @@ private struct BrowserInstallSheet: View {
                     Text("Add Netwich to \(browser.name)")
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(.white)
-                    Text("Folder path is already copied and revealed in Finder.")
+                    Text(subtitleText)
                         .font(.system(size: 11.5))
-                        .foregroundStyle(Palette.mint)
+                        .foregroundStyle(subtitleColor)
                 }
                 Spacer()
                 BarButton(systemImage: "xmark", size: 28, iconSize: 11) { dismiss() }
@@ -908,13 +1066,28 @@ private struct BrowserInstallSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 stepRow(
                     number: 1,
-                    title: "Open \(browser.extensionsURLString) in \(browser.name)",
-                    detail: "Click Copy URL, switch to \(browser.name), paste into the address bar, and press Return."
+                    title: launchState == .openedDirectly ? "Extensions tab opened" : "Open \(browser.extensionsURLString) in a new tab",
+                    detail: launchState == .openedDirectly
+                        ? "\(browser.extensionsURLString) is ready in \(browser.name)."
+                        : "Click Open to jump straight there, or press Cmd+T, Cmd+V, Return."
                 ) {
-                    CapsuleButton(title: copiedURL ? "Copied" : "Copy URL", leadingImage: copiedURL ? "checkmark" : "doc.on.doc", prominent: !copiedURL) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(browser.extensionsURLString, forType: .string)
-                        copiedURL = true
+                    HStack(spacing: 6) {
+                        if browser.family == "chromium" {
+                            CapsuleButton(
+                                title: launchState == .openedDirectly ? "Open Again" : "Open Tab",
+                                leadingImage: "arrow.up.right",
+                                prominent: launchState != .openedDirectly
+                            ) {
+                                Task { await attemptDirectOpen() }
+                            }
+                        }
+                        if launchState != .openedDirectly {
+                            CapsuleButton(title: copiedURL ? "Copied" : "Copy URL", leadingImage: copiedURL ? "checkmark" : "doc.on.doc") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(browser.extensionsURLString, forType: .string)
+                                copiedURL = true
+                            }
+                        }
                     }
                 }
 
@@ -922,16 +1095,16 @@ private struct BrowserInstallSheet: View {
                     number: 2,
                     title: browser.family == "firefox" ? "Click Load Temporary Add-on..." : "Turn on Developer mode, then click Load unpacked",
                     detail: browser.family == "firefox"
-                        ? "Pick manifest.json inside the revealed firefox folder."
-                        : "Toggle Developer mode at the top right, then click Load unpacked."
+                        ? "Pick manifest.json inside the firefox folder."
+                        : "Toggle Developer mode at the top right, then click Load unpacked (top left)."
                 ) { EmptyView() }
 
                 stepRow(
                     number: 3,
                     title: "Paste the extension path",
-                    detail: "In the file picker, press Cmd+Shift+G, Cmd+V, then Return."
+                    detail: "Folder path is ready on your clipboard. Press Cmd+Shift+G, Cmd+V, Return (or drag from Finder)."
                 ) {
-                    CapsuleButton(title: copiedPath ? "Copied" : "Copy Path", leadingImage: copiedPath ? "checkmark" : "doc.on.doc") {
+                    CapsuleButton(title: copiedPath ? "Copied" : "Copy Path", leadingImage: copiedPath ? "checkmark" : "doc.on.doc", prominent: launchState == .openedDirectly && !copiedPath) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(extensionPath, forType: .string)
                         copiedPath = true
@@ -940,9 +1113,22 @@ private struct BrowserInstallSheet: View {
             }
 
             HStack {
-                Text("Browsers require one manual click for local unpacked extensions.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.tertiaryText)
+                if state.isExtensionConnected {
+                    StatusPill(text: "Extension Connected", color: Palette.mint, pulsing: false)
+                } else if launchState == .denied {
+                    Button("Automation Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Automation") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Palette.accent)
+                } else {
+                    Text("Browsers require one manual click for local unpacked extensions.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.tertiaryText)
+                }
                 Spacer()
                 CapsuleButton(title: "Reveal Folder", leadingImage: "folder") {
                     state.setup.revealExtensions(browser: browser.family)
@@ -951,13 +1137,51 @@ private struct BrowserInstallSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 520)
+        .frame(width: 560)
         .background(Theme.panel)
         .preferredColorScheme(.dark)
-        .onAppear {
+        .task {
+            await attemptDirectOpen()
+        }
+    }
+
+    private func attemptDirectOpen() async {
+        launchState = .opening
+        let target = browser
+        let result = await Task.detached(priority: .userInitiated) {
+            PermissionCenter.openExtensionsTab(for: target)
+        }.value
+
+        switch result {
+        case .openedDirectly:
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(extensionPath, forType: .string)
             copiedPath = true
+            launchState = .openedDirectly
+        case .permissionDenied:
+            openFallbackGuideOnce()
+            launchState = .denied
+        case .unavailable, .failed:
+            openFallbackGuideOnce()
+            launchState = .fallbackOpened
+        }
+    }
+
+    private func openFallbackGuideOnce() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(browser.extensionsURLString, forType: .string)
+        copiedURL = true
+        copiedPath = false
+        guard !didOpenFallbackGuide else { return }
+        didOpenFallbackGuide = true
+
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        if let port = state.browserBridgePort,
+           let guideURL = URL(string: "http://127.0.0.1:\(String(port))/install?browser=\(browser.id)") {
+            NSWorkspace.shared.open([guideURL], withApplicationAt: browser.appURL, configuration: config)
+        } else {
+            NSWorkspace.shared.openApplication(at: browser.appURL, configuration: config)
         }
     }
 
@@ -1120,7 +1344,10 @@ struct SettingsView: View {
     }
 
     private var dataCapsSection: some View {
-        panel(title: "Metered links & daily data caps") {
+        VStack(alignment: .leading, spacing: 14) {
+            DataUsageCard(state: state, compact: false)
+
+            panel(title: "Metered links & daily data caps") {
             if state.linkRows.isEmpty {
                 Text("Connect an adapter to configure its daily data cap.")
                     .font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
@@ -1167,6 +1394,7 @@ struct SettingsView: View {
                     CapsuleButton(title: "Reset Today's Usage") { state.resetTodayUsage() }
                 }
             }
+            }
         }
     }
 
@@ -1177,10 +1405,10 @@ struct SettingsView: View {
             }
             divider
             HStack {
-                Text("No Accessibility, Screen Recording, Full Disk Access, or kernel extensions needed.")
+                Text("No Accessibility, Screen Recording, Full Disk Access, or Location needed. Optional Automation prompt only when opening a browser's extensions tab.")
                     .font(.system(size: 11)).foregroundStyle(Theme.secondaryText)
                 Spacer()
-                CapsuleButton(title: "Re-scan") { Task { await state.setup.refresh() } }
+                CapsuleButton(title: "Re-scan") { Task { await state.setup.refresh(tetherState: state.tetherState) } }
             }
         }
     }
@@ -1249,7 +1477,7 @@ struct OnboardingView: View {
 
     var body: some View {
         ZStack {
-            AmbientBackdrop(palette: .stack, animate: true)
+            AmbientBackdrop(palette: .stack, animate: false)
             VStack(spacing: 0) {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1263,7 +1491,7 @@ struct OnboardingView: View {
             .frame(width: 720, height: 560)
         }
         .preferredColorScheme(.dark)
-        .task { await state.setup.refresh() }
+        .task { await state.setup.refresh(tetherState: state.tetherState) }
     }
 
     @ViewBuilder
@@ -1326,7 +1554,7 @@ struct OnboardingView: View {
                 HStack {
                     Text("Setup checks").font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
                     Spacer()
-                    CapsuleButton(title: "Re-scan") { Task { await state.setup.refresh() } }
+                    CapsuleButton(title: "Re-scan") { Task { await state.setup.refresh(tetherState: state.tetherState) } }
                 }
                 ScrollView(.vertical) {
                     VStack(spacing: 8) {
@@ -1390,6 +1618,170 @@ struct OnboardingView: View {
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 16)
+    }
+}
+
+// MARK: - Lightweight 7-Day Per-Connection Data Usage Card
+
+struct DataUsageCard: View {
+    @Bindable var state: AppState
+    var compact: Bool = false
+
+    private var days: [(key: String, label: String, bucket: DataUsageTracker.DailyBucket?)] {
+        let cal = Calendar(identifier: .gregorian)
+        let today = Date()
+        let map = Dictionary(uniqueKeysWithValues: state.usageHistory.map { ($0.day, $0) })
+        let shortFormatter = DateFormatter()
+        shortFormatter.locale = Locale(identifier: "en_US_POSIX")
+        shortFormatter.dateFormat = "EEE"
+        return (0..<7).reversed().compactMap { offset in
+            guard let date = cal.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            let key = DataUsageTracker.dayKey(date)
+            let label = offset == 0 ? "Today" : shortFormatter.string(from: date)
+            return (key, label, map[key])
+        }
+    }
+
+    private var linkNames: [String] {
+        var seen = Set<String>()
+        var ordered: [String] = []
+        for link in state.linkRows {
+            if seen.insert(link.name).inserted { ordered.append(link.name) }
+        }
+        for bucket in state.usageHistory {
+            for name in bucket.bytesByLink.keys.sorted() {
+                if seen.insert(name).inserted { ordered.append(name) }
+            }
+        }
+        return ordered
+    }
+
+    private var totalsByLink: [String: UInt64] {
+        var totals: [String: UInt64] = [:]
+        for entry in days {
+            guard let bucket = entry.bucket else { continue }
+            for (name, bytes) in bucket.bytesByLink {
+                totals[name, default: 0] &+= bytes
+            }
+        }
+        return totals
+    }
+
+    private var sevenDayTotal: UInt64 {
+        totalsByLink.values.reduce(0, &+)
+    }
+
+    private var peakDayBytes: UInt64 {
+        max(1, days.compactMap { $0.bucket?.totalBytes }.max() ?? 1)
+    }
+
+    private func color(for linkName: String) -> Color {
+        if let row = state.linkRows.first(where: { $0.name == linkName }) {
+            return Palette.forKind(row.kind)
+        }
+        if linkName.hasPrefix("feth") { return Palette.amber }
+        if linkName == "en0" { return Palette.accent }
+        return Palette.mint
+    }
+
+    private func displayName(for linkName: String) -> String {
+        if let row = state.linkRows.first(where: { $0.name == linkName }) {
+            return "\(row.displayName) (\(linkName))"
+        }
+        if linkName.hasPrefix("feth") { return "USB Tether (\(linkName))" }
+        if linkName == "en0" { return "Wi-Fi (en0)" }
+        return linkName
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 12 : 16) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Data usage · last 7 days")
+                        .font(.system(size: compact ? 14 : 15, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text("Tracked per adapter in memory and flushed at most every 5s. No Location/SSID permission needed.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                Spacer()
+                Text(ByteFormat.size(Int64(sevenDayTotal)))
+                    .font(.system(size: compact ? 16 : 18, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+            }
+
+            HStack(alignment: .bottom, spacing: 10) {
+                ForEach(days, id: \.key) { entry in
+                    let total = entry.bucket?.totalBytes ?? 0
+                    let barHeight: CGFloat = compact ? 74 : 104
+                    VStack(spacing: 6) {
+                        ZStack(alignment: .bottom) {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.white.opacity(0.05))
+                                .frame(height: barHeight)
+
+                            if total > 0, let bucket = entry.bucket {
+                                let scaledHeight = max(6, barHeight * CGFloat(Double(total) / Double(peakDayBytes)))
+                                VStack(spacing: 1.5) {
+                                    ForEach(linkNames.reversed(), id: \.self) { name in
+                                        let part = bucket.bytesByLink[name] ?? 0
+                                        if part > 0 {
+                                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                                .fill(color(for: name))
+                                                .frame(height: max(3, scaledHeight * CGFloat(Double(part) / Double(total))))
+                                        }
+                                    }
+                                }
+                                .frame(height: scaledHeight, alignment: .bottom)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                        }
+                        .help(tooltip(for: entry))
+
+                        VStack(spacing: 1) {
+                            Text(entry.label)
+                                .font(.system(size: 10.5, weight: entry.label == "Today" ? .semibold : .medium))
+                                .foregroundStyle(entry.label == "Today" ? .white : Theme.secondaryText)
+                            Text(total > 0 ? ByteFormat.size(Int64(total)) : "0")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(Theme.tertiaryText)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+
+            if !linkNames.isEmpty {
+                HStack(spacing: 16) {
+                    ForEach(linkNames.prefix(4), id: \.self) { name in
+                        HStack(spacing: 6) {
+                            Circle().fill(color(for: name)).frame(width: 7, height: 7)
+                            Text(displayName(for: name))
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.secondaryText)
+                            Text(ByteFormat.size(Int64(totalsByLink[name] ?? 0)))
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    Spacer()
+                }
+            }
+        }
+        .padding(compact ? 16 : 18)
+        .darkPanel(cornerRadius: 16)
+    }
+
+    private func tooltip(for entry: (key: String, label: String, bucket: DataUsageTracker.DailyBucket?)) -> String {
+        guard let bucket = entry.bucket, bucket.totalBytes > 0 else {
+            return "\(entry.label): 0 KB"
+        }
+        let breakdown = linkNames.compactMap { name -> String? in
+            let b = bucket.bytesByLink[name] ?? 0
+            return b > 0 ? "\(displayName(for: name)): \(ByteFormat.size(Int64(b)))" : nil
+        }.joined(separator: ", ")
+        return "\(entry.key) · \(ByteFormat.size(Int64(bucket.totalBytes))) (\(breakdown))"
     }
 }
 

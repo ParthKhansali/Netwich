@@ -160,7 +160,7 @@ struct RootView: View {
             .animation(Motion.panel, value: layout.showsSidebar)
         }
         .background(Theme.background)
-        .background(WindowChrome(state: windowState))
+        .background(WindowChrome(state: windowState, keepRunningOnClose: { state.keepRunningOnClose }))
         .preferredColorScheme(.dark)
         .ignoresSafeArea()
         .frame(minWidth: 680, minHeight: 540)

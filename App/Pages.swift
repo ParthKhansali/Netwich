@@ -1270,6 +1270,11 @@ struct SettingsView: View {
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
             divider
+            row(title: "Keep running when window closes", subtitle: "Closing the window hides Netwich to the menu bar so USB Auto-Tether, proxy, and downloads stay active. Use Cmd+Q or Quit in the menu bar to exit.") {
+                Toggle("", isOn: $state.keepRunningOnClose)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            divider
             row(title: "Show live speed in menu bar", subtitle: "Displays throughput when aggregation or downloads are active") {
                 Toggle("", isOn: $state.showSpeedInMenuBar)
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)

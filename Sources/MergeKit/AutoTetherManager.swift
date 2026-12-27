@@ -71,6 +71,7 @@ public final class AutoTetherManager: @unchecked Sendable {
 
     private var notificationPort: IONotificationPortRef?
     private var addedIterator: io_iterator_t = 0
+    private var rndisAddedIterator: io_iterator_t = 0
     private var removedIterator: io_iterator_t = 0
     private var debounceWork: DispatchWorkItem?
     private var unplugWork: DispatchWorkItem?
@@ -78,6 +79,11 @@ public final class AutoTetherManager: @unchecked Sendable {
     private var driverPID: Int32?
     private var ownsDriver = false
     private var stopped = false
+    private var userPausedSession = false
+    private var settleAttempt = 0
+    /// Bounded retry schedule used only after launch, wake, or USB attach events.
+    /// Zero timers run while idle/unplugged.
+    private static let settleDelays: [TimeInterval] = [0.35, 2.0, 4.0, 8.0, 14.0]
 
     /// Called on an arbitrary queue whenever tether state changes.
     public var onStateChange: ((AutoTetherState) -> Void)?
@@ -146,14 +152,16 @@ public final class AutoTetherManager: @unchecked Sendable {
             }
 
             if enabled {
+                self.userPausedSession = false
                 self.armUSBWatcher()
                 if !self.state.isConnected {
                     self.emit(.watching)
-                    self.scheduleProbe(delay: 0.2)
+                    self.startSettleBurst(initialDelay: 0.2)
                 }
             } else {
                 self.debounceWork?.cancel()
                 self.debounceWork = nil
+                self.settleAttempt = 0
                 self.teardownUSBWatcher()
                 if !self.state.isConnected {
                     self.emit(.disabled)
@@ -165,6 +173,10 @@ public final class AutoTetherManager: @unchecked Sendable {
     public func connectNow() {
         queue.async { [weak self] in
             guard let self else { return }
+            self.userPausedSession = false
+            self.debounceWork?.cancel()
+            self.debounceWork = nil
+            self.settleAttempt = 0
             self.refreshCapabilitiesOnQueue()
             guard let cli = self.cliPath else {
                 self.emit(.unavailable(reason: "Install tetherkit-cli via Homebrew to enable Android RNDIS USB tethering. iPhone USB works natively without any driver."))
@@ -174,15 +186,17 @@ public final class AutoTetherManager: @unchecked Sendable {
                 self.emit(.needsPermission(sudoersLine: Self.sudoersLine(cliPath: cli, username: NSUserName())))
                 return
             }
-            self.connectOnQueue()
+            self.connectOnQueue(allowAutoRetry: false)
         }
     }
 
     public func disconnect() {
         queue.async { [weak self] in
             guard let self else { return }
+            self.userPausedSession = true
             self.debounceWork?.cancel()
             self.debounceWork = nil
+            self.settleAttempt = 0
             self.stopDriverOnQueue(forceIfExternal: true)
             self.onInterfaceRemoved?(Self.tetherInterface)
             if self.isAutoEnabled && self.hasRequiredSudo && self.cliPath != nil {
@@ -196,12 +210,14 @@ public final class AutoTetherManager: @unchecked Sendable {
     /// Re-checks once after Mac wakes from sleep, without running a polling timer.
     public func handleSystemWake() {
         queue.async { [weak self] in
-            guard let self, !self.stopped, self.isAutoEnabled, self.hasRequiredSudo, self.cliPath != nil else { return }
+            guard let self, !self.stopped, self.isAutoEnabled, !self.userPausedSession, self.hasRequiredSudo, self.cliPath != nil else { return }
             if let lease = self.readCurrentLease() {
                 self.emit(.connected(interface: Self.tetherInterface, ip: lease.ip, router: lease.router, managedByNetwich: self.ownsDriver))
+                ScopedRouteManager.shared.ensureScopedRoute(for: Self.tetherInterface, gateway: lease.router, allowPasswordlessSudo: self.canSudoRoute)
+                self.onInterfaceReady?(Self.tetherInterface, lease.ip, lease.router)
                 return
             }
-            self.scheduleProbe(delay: 1.5)
+            self.startSettleBurst(initialDelay: 1.2)
         }
     }
 
@@ -209,6 +225,7 @@ public final class AutoTetherManager: @unchecked Sendable {
 
     private func bootstrapOnQueue() {
         stopped = false
+        userPausedSession = false
         refreshCapabilitiesOnQueue()
 
         guard let cli = cliPath else {
@@ -219,7 +236,13 @@ public final class AutoTetherManager: @unchecked Sendable {
         // Adopt an already-active feth0 lease (e.g., started manually before launching Netwich).
         if let lease = readCurrentLease() {
             ownsDriver = false
+            ScopedRouteManager.shared.ensureScopedRoute(
+                for: Self.tetherInterface,
+                gateway: lease.router,
+                allowPasswordlessSudo: canSudoRoute
+            )
             emit(.connected(interface: Self.tetherInterface, ip: lease.ip, router: lease.router, managedByNetwich: false))
+            onInterfaceReady?(Self.tetherInterface, lease.ip, lease.router)
             if isAutoEnabled && hasRequiredSudo {
                 armUSBWatcher()
             }
@@ -234,8 +257,9 @@ public final class AutoTetherManager: @unchecked Sendable {
         if isAutoEnabled {
             armUSBWatcher()
             emit(.watching)
-            // Single startup check in case the phone is already plugged in at launch.
-            scheduleProbe(delay: 0.35)
+            // Bounded startup settle burst so already-plugged phones connect automatically
+            // without waiting for a replug or clicking Connect Now.
+            startSettleBurst(initialDelay: 0.35)
         } else {
             emit(.disabled)
         }
@@ -303,6 +327,30 @@ public final class AutoTetherManager: @unchecked Sendable {
             }
         }
 
+        if let matchRNDIS = IOServiceMatching("IOUSBHostInterface") as NSMutableDictionary? {
+            matchRNDIS["bInterfaceClass"] = 0xe0
+            matchRNDIS["bInterfaceSubClass"] = 0x01
+            matchRNDIS["bInterfaceProtocol"] = 0x03
+            let kr = IOServiceAddMatchingNotification(
+                port,
+                kIOMatchedNotification,
+                matchRNDIS,
+                { ctx, iterator in
+                    guard let ctx else { return }
+                    let manager = Unmanaged<AutoTetherManager>.fromOpaque(ctx).takeUnretainedValue()
+                    let sawAny = AutoTetherManager.drain(iterator)
+                    if sawAny {
+                        manager.onUSBAdded(isRNDISInterface: true)
+                    }
+                },
+                context,
+                &rndisAddedIterator
+            )
+            if kr == KERN_SUCCESS {
+                _ = Self.drain(rndisAddedIterator)
+            }
+        }
+
         if let matchRemoved = IOServiceMatching("IOUSBHostDevice") {
             let kr = IOServiceAddMatchingNotification(
                 port,
@@ -330,6 +378,10 @@ public final class AutoTetherManager: @unchecked Sendable {
             IOObjectRelease(addedIterator)
             addedIterator = 0
         }
+        if rndisAddedIterator != 0 {
+            IOObjectRelease(rndisAddedIterator)
+            rndisAddedIterator = 0
+        }
         if removedIterator != 0 {
             IOObjectRelease(removedIterator)
             removedIterator = 0
@@ -350,25 +402,51 @@ public final class AutoTetherManager: @unchecked Sendable {
         return count > 0
     }
 
-    private func onUSBAdded() {
+    private func onUSBAdded(isRNDISInterface: Bool = false) {
         guard !stopped, isAutoEnabled, hasRequiredSudo, cliPath != nil else { return }
+        // A new USB attach or RNDIS toggle re-arms auto-connect even after a manual Disconnect.
+        userPausedSession = false
         unplugWork?.cancel()
         unplugWork = nil
         if state.isConnected || state.isBusy { return }
-        scheduleProbe(delay: 1.0)
+        startSettleBurst(initialDelay: isRNDISInterface ? 0.5 : 1.0)
     }
 
     private func onUSBRemoved() {
         guard !stopped else { return }
-        // Only tear down an established session; while connecting, connectOnQueue
-        // already checks process liveness and lease completion.
-        guard state.isConnected else { return }
+        // Reset explicit pause when the cable leaves so the next plug-in auto-connects.
+        if !state.isConnected {
+            userPausedSession = false
+            debounceWork?.cancel()
+            debounceWork = nil
+            settleAttempt = 0
+            return
+        }
         unplugWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.verifyAfterUnplugOnQueue()
         }
         unplugWork = work
         queue.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    private func startSettleBurst(initialDelay: TimeInterval) {
+        debounceWork?.cancel()
+        settleAttempt = 0
+        scheduleProbe(delay: initialDelay)
+    }
+
+    private func scheduleNextRetryIfAvailable() {
+        guard !stopped, isAutoEnabled, !userPausedSession, hasRequiredSudo, cliPath != nil else { return }
+        guard settleAttempt < Self.settleDelays.count else {
+            if !state.isConnected {
+                emit(.watching)
+            }
+            return
+        }
+        let delay = Self.settleDelays[settleAttempt]
+        settleAttempt += 1
+        scheduleProbe(delay: delay)
     }
 
     private func scheduleProbe(delay: TimeInterval) {
@@ -381,12 +459,16 @@ public final class AutoTetherManager: @unchecked Sendable {
     }
 
     private func probeAndConnectIfFound() {
-        guard !stopped, isAutoEnabled, hasRequiredSudo, let cli = cliPath else { return }
-        if state.isConnected {
-            if readCurrentLease() != nil { return }
-        }
+        guard !stopped, isAutoEnabled, !userPausedSession, hasRequiredSudo, let cli = cliPath else { return }
         if let lease = readCurrentLease() {
+            settleAttempt = 0
+            ScopedRouteManager.shared.ensureScopedRoute(
+                for: Self.tetherInterface,
+                gateway: lease.router,
+                allowPasswordlessSudo: canSudoRoute
+            )
             emit(.connected(interface: Self.tetherInterface, ip: lease.ip, router: lease.router, managedByNetwich: ownsDriver))
+            onInterfaceReady?(Self.tetherInterface, lease.ip, lease.router)
             return
         }
 
@@ -394,10 +476,11 @@ public final class AutoTetherManager: @unchecked Sendable {
         let list = ProcessRunner.run(cli, ["--list"], timeout: 5)
         guard Self.hasRNDISDevice(inListOutput: list.output) else {
             emit(.watching)
+            scheduleNextRetryIfAvailable()
             return
         }
 
-        connectOnQueue()
+        connectOnQueue(allowAutoRetry: true)
     }
 
     private func verifyAfterUnplugOnQueue() {
@@ -415,17 +498,20 @@ public final class AutoTetherManager: @unchecked Sendable {
         }
         debounceWork?.cancel()
         debounceWork = nil
-        stopDriverOnQueue()
+        settleAttempt = 0
+        userPausedSession = false
+        stopDriverOnQueue(forceIfExternal: true)
         onInterfaceRemoved?(Self.tetherInterface)
         emit(isAutoEnabled && hasRequiredSudo ? .watching : .disabled)
     }
 
     // MARK: - Tether Lifecycle
 
-    private func connectOnQueue() {
+    private func connectOnQueue(allowAutoRetry: Bool = false) {
         guard !stopped, let cli = cliPath else { return }
 
         if let lease = readCurrentLease() {
+            settleAttempt = 0
             emit(.connected(interface: Self.tetherInterface, ip: lease.ip, router: lease.router, managedByNetwich: ownsDriver))
             ScopedRouteManager.shared.ensureScopedRoute(for: Self.tetherInterface, gateway: lease.router, allowPasswordlessSudo: canSudoRoute)
             onInterfaceReady?(Self.tetherInterface, lease.ip, lease.router)
@@ -434,9 +520,16 @@ public final class AutoTetherManager: @unchecked Sendable {
 
         stopDriverOnQueue()
 
+        // If a previous session left a stale feth0 (no lease) or lingering driver,
+        // clean it up automatically instead of getting stuck asking for Disconnect.
         if Self.interfaceExists(Self.tetherInterface) || !Self.runningTetherKitPIDs().isEmpty {
-            emit(.error(message: "Another TetherKit session or \(Self.tetherInterface) already exists. Click Disconnect to reset."))
-            return
+            if allowAutoRetry && hasRequiredSudo {
+                stopDriverOnQueue(forceIfExternal: true)
+                Thread.sleep(forTimeInterval: 0.8)
+            } else {
+                emit(.error(message: "Another TetherKit session or \(Self.tetherInterface) already exists. Click Disconnect to reset."))
+                return
+            }
         }
 
         emit(.connecting(detail: "Starting TetherKit driver..."))
@@ -453,6 +546,7 @@ public final class AutoTetherManager: @unchecked Sendable {
             try proc.run()
         } catch {
             emit(.error(message: "Could not start TetherKit: \(error.localizedDescription)"))
+            if allowAutoRetry { scheduleNextRetryIfAvailable() }
             return
         }
 
@@ -474,6 +568,7 @@ public final class AutoTetherManager: @unchecked Sendable {
         guard interfaceReady else {
             stopDriverOnQueue()
             emit(.error(message: "Phone detected, but \(Self.tetherInterface) did not appear. Keep the phone unlocked with USB tethering on."))
+            if allowAutoRetry { scheduleNextRetryIfAvailable() }
             return
         }
 
@@ -482,12 +577,14 @@ public final class AutoTetherManager: @unchecked Sendable {
         guard dhcp.succeeded else {
             stopDriverOnQueue()
             emit(.error(message: "DHCP setup failed for \(Self.tetherInterface)."))
+            if allowAutoRetry { scheduleNextRetryIfAvailable() }
             return
         }
 
         for _ in 0..<40 {
             if stopped || !proc.isRunning { break }
             if let lease = readCurrentLease() {
+                settleAttempt = 0
                 ScopedRouteManager.shared.ensureScopedRoute(
                     for: Self.tetherInterface,
                     gateway: lease.router,
@@ -502,6 +599,7 @@ public final class AutoTetherManager: @unchecked Sendable {
 
         stopDriverOnQueue()
         emit(.error(message: "No IP lease received on \(Self.tetherInterface). Re-check the cable and USB tethering toggle."))
+        if allowAutoRetry { scheduleNextRetryIfAvailable() }
     }
 
     private func stopDriverOnQueue(forceIfExternal: Bool = false) {
@@ -588,8 +686,13 @@ public final class AutoTetherManager: @unchecked Sendable {
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let lower = trimmed.lowercased()
-        if lower.contains("no rndis device found") || lower.contains("0 device") {
+        if lower.contains("no rndis device found")
+            || lower.range(of: #"(?<![0-9])0\s+devices?(?![0-9])"#, options: .regularExpression) != nil {
             return false
+        }
+        // Prefer an explicit USB VID:PID entry (e.g. "Bus 000 Device 001: 04e8:6864 ...").
+        if lower.range(of: #"bus\s+\d+\s+device\s+\d+:\s*[0-9a-f]{4}:[0-9a-f]{4}"#, options: .regularExpression) != nil {
+            return true
         }
         let meaningfulLines = trimmed
             .components(separatedBy: .newlines)

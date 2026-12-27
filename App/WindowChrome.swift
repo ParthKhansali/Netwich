@@ -1,4 +1,5 @@
 import AppKit
+import ObjectiveC
 import SwiftUI
 
 enum TrafficLights {
@@ -18,17 +19,57 @@ final class WindowState {
 
 struct WindowChrome: NSViewRepresentable {
     let state: WindowState
+    var keepRunningOnClose: () -> Bool = { true }
 
     func makeNSView(context: Context) -> ChromeView {
         let view = ChromeView()
         view.state = state
+        view.keepRunningOnClose = keepRunningOnClose
         return view
     }
 
-    func updateNSView(_ nsView: ChromeView, context: Context) {}
+    func updateNSView(_ nsView: ChromeView, context: Context) {
+        nsView.keepRunningOnClose = keepRunningOnClose
+        nsView.closeProxy?.shouldKeepRunning = keepRunningOnClose
+    }
+
+    final class WindowCloseProxy: NSObject, NSWindowDelegate {
+        weak var originalDelegate: NSWindowDelegate?
+        var shouldKeepRunning: () -> Bool
+
+        init(originalDelegate: NSWindowDelegate?, shouldKeepRunning: @escaping () -> Bool) {
+            self.originalDelegate = originalDelegate
+            self.shouldKeepRunning = shouldKeepRunning
+            super.init()
+        }
+
+        override func responds(to aSelector: Selector!) -> Bool {
+            if aSelector == #selector(NSWindowDelegate.windowShouldClose(_:)) { return true }
+            return super.responds(to: aSelector) || (originalDelegate?.responds(to: aSelector) ?? false)
+        }
+
+        override func forwardingTarget(for aSelector: Selector!) -> Any? {
+            if aSelector == #selector(NSWindowDelegate.windowShouldClose(_:)) { return nil }
+            if let originalDelegate, originalDelegate.responds(to: aSelector) { return originalDelegate }
+            return super.forwardingTarget(for: aSelector)
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            if shouldKeepRunning() {
+                sender.orderOut(nil)
+                return false
+            }
+            NSApplication.shared.terminate(nil)
+            return true
+        }
+    }
+
+    private static var proxyKey: UInt8 = 0
 
     final class ChromeView: NSView {
         var state: WindowState?
+        var keepRunningOnClose: () -> Bool = { true }
+        var closeProxy: WindowCloseProxy?
         private var observers: [NSObjectProtocol] = []
 
         override func viewDidMoveToWindow() {
@@ -44,6 +85,15 @@ struct WindowChrome: NSViewRepresentable {
             window.appearance = NSAppearance(named: .darkAqua)
             window.minSize = NSSize(width: 680, height: 540)
             window.setFrameAutosaveName("NetwichMainWindow")
+            if let existing = objc_getAssociatedObject(window, &WindowChrome.proxyKey) as? WindowCloseProxy {
+                existing.shouldKeepRunning = keepRunningOnClose
+                closeProxy = existing
+            } else {
+                let proxy = WindowCloseProxy(originalDelegate: window.delegate, shouldKeepRunning: keepRunningOnClose)
+                objc_setAssociatedObject(window, &WindowChrome.proxyKey, proxy, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+                window.delegate = proxy
+                closeProxy = proxy
+            }
             placeButtons()
 
             let names: [Notification.Name] = [

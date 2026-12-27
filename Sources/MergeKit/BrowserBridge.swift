@@ -494,7 +494,7 @@ public final class BrowserBridgeServer: @unchecked Sendable {
     }
 
     public static var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.2.1"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.2.2"
     }
 
     // MARK: - Wire format

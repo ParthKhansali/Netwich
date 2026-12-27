@@ -51,6 +51,10 @@ public final class AppState {
         didSet { UserDefaults.standard.set(notificationsEnabled, forKey: "notificationsEnabled") }
     }
 
+    public var keepRunningOnClose: Bool = true {
+        didSet { UserDefaults.standard.set(keepRunningOnClose, forKey: "keepRunningOnClose") }
+    }
+
     public var autoTetherEnabled: Bool = true {
         didSet {
             UserDefaults.standard.set(autoTetherEnabled, forKey: "autoTetherEnabled")
@@ -188,6 +192,9 @@ public final class AppState {
         }
         if ud.object(forKey: "notificationsEnabled") != nil {
             self.notificationsEnabled = ud.bool(forKey: "notificationsEnabled")
+        }
+        if ud.object(forKey: "keepRunningOnClose") != nil {
+            self.keepRunningOnClose = ud.bool(forKey: "keepRunningOnClose")
         }
         let savedAutoTether = ud.object(forKey: "autoTetherEnabled") == nil ? true : ud.bool(forKey: "autoTetherEnabled")
         self.autoTetherEnabled = savedAutoTether
@@ -690,7 +697,12 @@ public final class AppState {
 
     public func activateWindow() {
         NSApplication.shared.activate(ignoringOtherApps: true)
-        for window in NSApplication.shared.windows {
+        let mainWindows = NSApplication.shared.windows.filter {
+            $0.canBecomeMain && $0.frameAutosaveName == "NetwichMainWindow"
+        }
+        let targets = mainWindows.isEmpty ? NSApplication.shared.windows.filter(\.canBecomeMain) : mainWindows
+        for window in targets {
+            if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
     }

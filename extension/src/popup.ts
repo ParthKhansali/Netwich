@@ -21,6 +21,15 @@ import {
 
 const $ = (id: string) => document.getElementById(id);
 
+function escapeHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function formatRate(bytesPerSec: number): string {
   if (bytesPerSec >= 1_000_000_000) {
     return (bytesPerSec / 1_000_000_000).toFixed(2) + ' GB/s';
@@ -107,15 +116,17 @@ function renderActiveDownloads(items: BridgeDownloadItem[]) {
       const totalStr = item.totalBytes > 0 ? formatBytes(item.totalBytes) : 'Unknown';
       const downloadedStr = formatBytes(item.downloadedBytes);
 
+      const safeId = escapeHtml(item.id);
+      const safeName = escapeHtml(item.filename);
       return `
-        <div class="download-card" data-id="${item.id}">
+        <div class="download-card" data-id="${safeId}">
           <div class="download-card-top">
             <div class="download-info">
               <div class="download-file-icon">
                 ${getFileIcon(item.filename)}
               </div>
               <div class="download-name-col">
-                <span class="download-filename" title="${item.filename}">${item.filename}</span>
+                <span class="download-filename" title="${safeName}">${safeName}</span>
               </div>
             </div>
             <div class="download-speed-badge ${isPaused ? 'paused' : ''}">
@@ -140,14 +151,14 @@ function renderActiveDownloads(items: BridgeDownloadItem[]) {
             <div class="download-controls">
               ${
                 isPaused
-                  ? `<button type="button" class="icon-button btn-resume" data-id="${item.id}" title="Resume Download">
+                  ? `<button type="button" class="icon-button btn-resume" data-id="${safeId}" title="Resume Download">
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                     </button>`
-                  : `<button type="button" class="icon-button btn-pause" data-id="${item.id}" title="Pause Download">
+                  : `<button type="button" class="icon-button btn-pause" data-id="${safeId}" title="Pause Download">
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
                     </button>`
               }
-              <button type="button" class="icon-button danger btn-cancel" data-id="${item.id}" title="Cancel Download">
+              <button type="button" class="icon-button danger btn-cancel" data-id="${safeId}" title="Cancel Download">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
               </button>
             </div>
@@ -208,22 +219,24 @@ function renderRecentDownloads(items: BridgeDownloadItem[]) {
     .map((item) => {
       const sizeStr = item.totalBytes > 0 ? formatBytes(item.totalBytes) : formatBytes(item.downloadedBytes);
 
+      const safeId = escapeHtml(item.id);
+      const safeName = escapeHtml(item.filename);
       return `
-        <div class="completed-item" data-id="${item.id}">
+        <div class="completed-item" data-id="${safeId}">
           <div class="completed-left">
             <div class="completed-check-icon" title="Completed">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
             </div>
             <div class="completed-name-col">
-              <span class="completed-filename" title="${item.filename}">${item.filename}</span>
+              <span class="completed-filename" title="${safeName}">${safeName}</span>
               <span class="completed-size">${sizeStr} · Finished</span>
             </div>
           </div>
           <div class="completed-actions">
-            <button type="button" class="pill-btn btn-open-file" data-id="${item.id}" title="Open File">
+            <button type="button" class="pill-btn btn-open-file" data-id="${safeId}" title="Open File">
               Open
             </button>
-            <button type="button" class="pill-btn btn-reveal-file" data-id="${item.id}" title="Show in Finder">
+            <button type="button" class="pill-btn btn-reveal-file" data-id="${safeId}" title="Show in Finder">
               Finder
             </button>
           </div>

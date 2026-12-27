@@ -31,6 +31,15 @@ final class AutoTetherTests: XCTestCase {
         18d1:4ee4  Google Pixel 8 (RNDIS)
         """
         XCTAssertTrue(AutoTetherManager.hasRNDISDevice(inListOutput: found))
+
+        // Real Apple Silicon TetherKit output includes "Bus 000 Device 001", which contains "0 device".
+        let busZero = """
+        INFO  14:04:54.430 [main      ] context.cc:34  libusb initialized: 1.0.30.12037 (hotplug supported)
+        RNDIS devices found:
+          Bus 000 Device 001: 04e8:6864  control interface 0 / data interface 1  signature e0/01/03
+        """
+        XCTAssertTrue(AutoTetherManager.hasRNDISDevice(inListOutput: busZero))
+        XCTAssertFalse(AutoTetherManager.hasRNDISDevice(inListOutput: "Found 0 devices."))
     }
 
     func testParseIPConfigRequiresValidIPv4AddressAndRouter() {

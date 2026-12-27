@@ -9,9 +9,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApplication.shared.setActivationPolicy(.regular)
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        !(appState?.keepRunningOnClose ?? true)
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            for window in sender.windows {
+        if let appState {
+            appState.activateWindow()
+        } else if !flag {
+            for window in sender.windows where window.canBecomeMain {
                 window.makeKeyAndOrderFront(nil)
             }
         }

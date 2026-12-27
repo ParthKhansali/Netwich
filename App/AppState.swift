@@ -696,6 +696,9 @@ public final class AppState {
     }
 
     public func activateWindow() {
+        if NSApplication.shared.activationPolicy() != .regular {
+            NSApplication.shared.setActivationPolicy(.regular)
+        }
         NSApplication.shared.activate(ignoringOtherApps: true)
         let mainWindows = NSApplication.shared.windows.filter {
             $0.canBecomeMain && $0.frameAutosaveName == "NetwichMainWindow"
@@ -704,6 +707,12 @@ public final class AppState {
         for window in targets {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
+        }
+        DispatchQueue.main.async {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            for window in targets {
+                window.makeKeyAndOrderFront(nil)
+            }
         }
     }
 

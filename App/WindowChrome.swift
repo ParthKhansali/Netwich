@@ -57,6 +57,7 @@ struct WindowChrome: NSViewRepresentable {
         func windowShouldClose(_ sender: NSWindow) -> Bool {
             if shouldKeepRunning() {
                 sender.orderOut(nil)
+                NSApplication.shared.setActivationPolicy(.accessory)
                 return false
             }
             NSApplication.shared.terminate(nil)

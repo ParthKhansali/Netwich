@@ -1270,7 +1270,7 @@ struct SettingsView: View {
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
             divider
-            row(title: "Keep running when window closes", subtitle: "Closing the window hides Netwich to the menu bar so USB Auto-Tether, proxy, and downloads stay active. Use Cmd+Q or Quit in the menu bar to exit.") {
+            row(title: "Keep running when window closes", subtitle: "Closing the window removes Netwich from the Dock while keeping it alive in the top menu bar (USB Auto-Tether, proxy, and downloads stay active). Use Cmd+Q or Quit in the menu bar to exit.") {
                 Toggle("", isOn: $state.keepRunningOnClose)
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
             }

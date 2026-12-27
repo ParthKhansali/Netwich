@@ -264,15 +264,23 @@ struct GlassBackground<S: InsettableShape>: ViewModifier {
     var tint: Double = 0.55
 
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             content.glassEffect(.regular.tint(.black.opacity(tint * 0.6)), in: shape)
         } else {
-            content
-                .background(Color(white: 0.09).opacity(tint), in: shape)
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(shape.strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+            fallbackGlass(content)
         }
+        #else
+        fallbackGlass(content)
+        #endif
+    }
+
+    private func fallbackGlass(_ content: Content) -> some View {
+        content
+            .background(Color(white: 0.09).opacity(tint), in: shape)
+            .background(.ultraThinMaterial, in: shape)
+            .overlay(shape.strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
     }
 }
 
